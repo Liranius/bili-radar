@@ -1,0 +1,6 @@
+/.idea/
+
+# Keep raw transcripts and private workbench captures local.
+/docs/*对话记录*.md
+/docs/screenshots/w1/
+/docs/screenshots/w4/

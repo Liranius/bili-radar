@@ -1,0 +1,40 @@
+{
+  "bvid": "BV1624BD3A64",
+  "meta": {
+    "title": "视频样本 D3A64",
+    "author": "样本作者 7eef1",
+    "pubdate": "2026-10-31 18:00",
+    "duration_s": 356,
+    "play": 688819,
+    "like": 14833,
+    "coin": 170,
+    "favorite": 4149,
+    "share": 95,
+    "reply": 262,
+    "danmaku": 219,
+    "url": "https://www.bilibili.com/video/BV1624BD3A64"
+  },
+  "evidence_level": "metadata_only",
+  "structure": [],
+  "hook": null,
+  "highlights": [
+    {
+      "claim_type": "title_claim",
+      "evidence_source": "description",
+      "verification": "verified",
+      "evidence_id": "E5",
+      "quote": "合作请联系 @用户1 获取 AI工具模板",
+      "type": "insight",
+      "strength": 3,
+      "why": "模型只能看到脱敏后的 @用户1；L2 先核对它出自已发送片段，再按 redactions 逆映射并核对 original_span，最终入库保留原文"
+    }
+  ],
+  "virality": {
+    "status": "hypothesis",
+    "title_formula": "合作引导 + 具体利益",
+    "emotion": ["curiosity"],
+    "audience": "效率工具用户",
+    "share_reason": "推测"
+  },
+  "scores": { "hook": null, "structure": null, "evidence": 4, "emotion": 5 }
+}

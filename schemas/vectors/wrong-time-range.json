@@ -1,0 +1,43 @@
+{
+  "bvid": "BV1624BD3A64",
+  "meta": {
+    "title": "视频样本 D3A64",
+    "author": "样本作者 7eef1",
+    "pubdate": "2026-10-31 18:00",
+    "duration_s": 356,
+    "play": 688819,
+    "like": 14833,
+    "coin": 170,
+    "favorite": 4149,
+    "share": 95,
+    "reply": 262,
+    "danmaku": 219,
+    "url": "https://www.bilibili.com/video/BV1624BD3A64"
+  },
+  "evidence_level": "transcript",
+  "structure": [
+    { "page": 1, "start_s": 0, "end_s": 12, "role": "hook", "summary": "开场抛问题" }
+  ],
+  "hook": null,
+  "highlights": [
+    {
+      "claim_type": "transcript_observation",
+      "evidence_source": "transcript",
+      "verification": "verified",
+      "evidence_id": "E2",
+      "quote": "今天聊聊一个大家都很关心的问题",
+      "time_anchor": { "page": 1, "start_s": 60, "end_s": 72 },
+      "type": "insight",
+      "strength": 3,
+      "why": "引文正确但时间区间错误：E2 实际在 [0,12]，L2 必须拒绝"
+    }
+  ],
+  "virality": {
+    "status": "hypothesis",
+    "title_formula": "疑问式开场",
+    "emotion": ["curiosity"],
+    "audience": "效率工具用户",
+    "share_reason": "推测"
+  },
+  "scores": { "hook": 7, "structure": 6, "evidence": 6, "emotion": 5 }
+}

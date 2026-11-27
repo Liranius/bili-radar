@@ -1,0 +1,52 @@
+{
+  "bvid": "BV1624BD3A64",
+  "meta": {
+    "title": "视频样本 D3A64",
+    "author": "样本作者 7eef1",
+    "pubdate": "2026-10-31 18:00",
+    "duration_s": 356,
+    "play": 688819,
+    "like": 14833,
+    "coin": 170,
+    "favorite": 4149,
+    "share": 95,
+    "reply": 262,
+    "danmaku": 219,
+    "partition": "软件应用",
+    "url": "https://www.bilibili.com/video/BV1624BD3A64"
+  },
+  "evidence_level": "comments",
+  "structure": [],
+  "hook": null,
+  "highlights": [
+    {
+      "claim_type": "audience_reaction",
+      "evidence_source": "comment",
+      "verification": "verified",
+      "evidence_id": "E1",
+      "quote": "找不到信息就喜欢瞎编",
+      "type": "insight",
+      "strength": 3,
+      "why": "高赞评论点出核心槽点；这条证据只能支持“这位观众这样说”，不能推断多数观众"
+    }
+  ],
+  "virality": {
+    "status": "hypothesis",
+    "title_formula": "否定式断言 + 普遍痛点",
+    "emotion": ["curiosity", "frustration"],
+    "audience": "对 AI 输出质量不满的效率工具用户",
+    "share_reason": "推测：说出共同体验，评论区容易自发补充吐槽"
+  },
+  "scores": {
+    "hook": null,
+    "structure": null,
+    "evidence": 5,
+    "emotion": 6
+  },
+  "risks": ["无文稿，内容层结论未经逐句验证"],
+  "provenance": {
+    "backend": "agent",
+    "model": "deepseek-flash",
+    "generated_at": "2026-11-26T20:00:00+0800"
+  }
+}

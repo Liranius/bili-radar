@@ -1,0 +1,41 @@
+{
+  "bvid": "BV1624BD3A64",
+  "meta": {
+    "title": "视频样本 D3A64",
+    "author": "样本作者 7eef1",
+    "pubdate": "2026-10-31 18:00",
+    "duration_s": 356,
+    "play": 688819,
+    "like": 14833,
+    "coin": 170,
+    "favorite": 4149,
+    "share": 95,
+    "reply": 262,
+    "danmaku": 219,
+    "url": "https://www.bilibili.com/video/BV1624BD3A64"
+  },
+  "evidence_level": "comments",
+  "structure": [],
+  "hook": null,
+  "highlights": [
+    {
+      "claim_type": "audience_reaction",
+      "evidence_source": "danmaku",
+      "verification": "verified",
+      "evidence_id": "E3",
+      "quote": "这也太真实了",
+      "time_anchor": { "page": 1, "start_s": 8.0, "end_s": 8.0 },
+      "type": "emotion",
+      "strength": 3,
+      "why": "第 8 秒出现该弹幕；只能支持“该时刻有观众这样反应”，不能证明第 8 秒发生剧情反转"
+    }
+  ],
+  "virality": {
+    "status": "hypothesis",
+    "title_formula": "否定式断言 + 普遍痛点",
+    "emotion": ["frustration"],
+    "audience": "效率工具用户",
+    "share_reason": "推测"
+  },
+  "scores": { "hook": null, "structure": null, "evidence": 5, "emotion": 6 }
+}

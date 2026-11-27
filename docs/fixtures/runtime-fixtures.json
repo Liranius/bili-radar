@@ -1,0 +1,103 @@
+{
+  "a1_pass": {
+    "note": "10 条记录，第 10 条缺 like，其余 9 条九项齐全 → A1 通过（≥9）",
+    "videos": [
+      { "bvid": "BV1000000001", "play": 688819, "like": 14833, "coin": 170, "favorite": 4149, "share": 95, "reply": 262, "danmaku": 219, "duration_s": 356, "pubdate": "2026-10-31 18:00" },
+      { "bvid": "BV1000000002", "play": 643471, "like": 24600, "coin": 1200, "favorite": 8800, "share": 410, "reply": 512, "danmaku": 301, "duration_s": 71, "pubdate": "2026-10-30 10:06" },
+      { "bvid": "BV1000000003", "play": 499743, "like": 838, "coin": 90, "favorite": 600, "share": 33, "reply": 88, "danmaku": 44, "duration_s": 306, "pubdate": "2026-11-10 17:34" },
+      { "bvid": "BV1000000004", "play": 432339, "like": 10900, "coin": 500, "favorite": 3200, "share": 210, "reply": 300, "danmaku": 150, "duration_s": 224, "pubdate": "2026-11-05 11:31" },
+      { "bvid": "BV1000000005", "play": 385237, "like": 6541, "coin": 300, "favorite": 2000, "share": 120, "reply": 180, "danmaku": 90, "duration_s": 412, "pubdate": "2026-11-03 12:00" },
+      { "bvid": "BV1000000006", "play": 360616, "like": 1680, "coin": 80, "favorite": 700, "share": 40, "reply": 60, "danmaku": 22, "duration_s": 381, "pubdate": "2026-11-02 09:00" },
+      { "bvid": "BV1000000007", "play": 297795, "like": 11372, "coin": 600, "favorite": 4100, "share": 260, "reply": 420, "danmaku": 190, "duration_s": 155, "pubdate": "2026-10-25 19:42" },
+      { "bvid": "BV1000000008", "play": 281083, "like": 2674, "coin": 150, "favorite": 900, "share": 70, "reply": 95, "danmaku": 51, "duration_s": 382, "pubdate": "2026-10-26 19:00" },
+      { "bvid": "BV1000000009", "play": 248009, "like": 5481, "coin": 240, "favorite": 1500, "share": 88, "reply": 140, "danmaku": 66, "duration_s": 370, "pubdate": "2026-10-28 11:00" },
+      { "bvid": "BV1000000010", "play": 232965, "like": null, "coin": 100, "favorite": 800, "share": 44, "reply": 77, "danmaku": 30, "duration_s": 373, "pubdate": "2026-11-13 00:43" }
+    ]
+  },
+  "a1_fail": {
+    "note": "10 条记录中第 9、10 条缺 like，只有 8 条齐全 → A1 失败（<9）",
+    "videos": [
+      { "bvid": "BV1000000101", "play": 100, "like": 10, "coin": 1, "favorite": 2, "share": 3, "reply": 4, "danmaku": 5, "duration_s": 60, "pubdate": "2026-11-20 10:00" },
+      { "bvid": "BV1000000102", "play": 99, "like": 9, "coin": 1, "favorite": 2, "share": 3, "reply": 4, "danmaku": 5, "duration_s": 61, "pubdate": "2026-11-20 10:01" },
+      { "bvid": "BV1000000103", "play": 98, "like": 8, "coin": 1, "favorite": 2, "share": 3, "reply": 4, "danmaku": 5, "duration_s": 62, "pubdate": "2026-11-20 10:02" },
+      { "bvid": "BV1000000104", "play": 97, "like": 7, "coin": 1, "favorite": 2, "share": 3, "reply": 4, "danmaku": 5, "duration_s": 63, "pubdate": "2026-11-20 10:03" },
+      { "bvid": "BV1000000105", "play": 96, "like": 6, "coin": 1, "favorite": 2, "share": 3, "reply": 4, "danmaku": 5, "duration_s": 64, "pubdate": "2026-11-20 10:04" },
+      { "bvid": "BV1000000106", "play": 95, "like": 5, "coin": 1, "favorite": 2, "share": 3, "reply": 4, "danmaku": 5, "duration_s": 65, "pubdate": "2026-11-20 10:05" },
+      { "bvid": "BV1000000107", "play": 94, "like": 4, "coin": 1, "favorite": 2, "share": 3, "reply": 4, "danmaku": 5, "duration_s": 66, "pubdate": "2026-11-20 10:06" },
+      { "bvid": "BV1000000108", "play": 93, "like": 3, "coin": 1, "favorite": 2, "share": 3, "reply": 4, "danmaku": 5, "duration_s": 67, "pubdate": "2026-11-20 10:07" },
+      { "bvid": "BV1000000109", "play": 92, "like": null, "coin": 1, "favorite": 2, "share": 3, "reply": 4, "danmaku": 5, "duration_s": 68, "pubdate": "2026-11-20 10:08" },
+      { "bvid": "BV1000000110", "play": 91, "like": null, "coin": 1, "favorite": 2, "share": 3, "reply": 4, "danmaku": 5, "duration_s": 69, "pubdate": "2026-11-20 10:09" }
+    ]
+  },
+  "a2": {
+    "note": "8 条采集成功且评论充足；1 条采集成功但评论很少；1 条采集失败。A2 只看 8 条可用，另两类必须分开记录。",
+    "videos": [
+      { "bvid": "BV1000000201", "status": "ok", "comments_collected": 25, "danmaku_collected": 60 },
+      { "bvid": "BV1000000202", "status": "ok", "comments_collected": 30, "danmaku_collected": 12 },
+      { "bvid": "BV1000000203", "status": "ok", "comments_collected": 21, "danmaku_collected": 0 },
+      { "bvid": "BV1000000204", "status": "ok", "comments_collected": 40, "danmaku_collected": 80 },
+      { "bvid": "BV1000000205", "status": "ok", "comments_collected": 22, "danmaku_collected": 55 },
+      { "bvid": "BV1000000206", "status": "ok", "comments_collected": 26, "danmaku_collected": 0 },
+      { "bvid": "BV1000000207", "status": "ok", "comments_collected": 35, "danmaku_collected": 70 },
+      { "bvid": "BV1000000208", "status": "ok", "comments_collected": 20, "danmaku_collected": 50 },
+      { "bvid": "BV1000000209", "status": "ok", "comments_collected": 3, "danmaku_collected": 0 },
+      { "bvid": "BV1000000210", "status": "fetch_failed", "error": "HTTP 412", "comments_collected": 0, "danmaku_collected": 0 }
+    ]
+  },
+  "model_input_extra": {
+    "note": "两类可还原风险 + 一段已脱敏证据的本地映射",
+    "single_sentence_comment": {
+      "rpid": 200001,
+      "uname": "小红",
+      "message": "这个AI工具很好用"
+    },
+    "multi_sentence_comment": {
+      "rpid": 200002,
+      "uname": "小刚",
+      "message": "这个AI工具在整理会议纪要的时候确实省了不少时间，不过遇到特别长的文档就会明显慢下来，需要分段处理。另一个AI工具在代码补全上表现更稳，尤其是重复性重构任务，错误率明显更低一些，适合日常开发使用。不过AI工具的通病还是幻觉，关键数据和引用一定要自己再核对一遍，别直接照抄到正式文档里。"
+    },
+    "overlap_comment": {
+      "rpid": 200003,
+      "uname": "小蓝",
+      "message": "这个AI工具在整理长文档的时候确实省了不少时间，不过AI工具遇到复杂表格还是会漏掉关键内容。另一个AI工具在代码补全上表现更稳，但AI工具生成的重构建议仍然需要人工复核确认后才能用。",
+      "simulated_sent_spans": [[0, 30], [21, 50], [50, 79], [61, 91]],
+      "note": "两句评论被切成 4 个重叠片段（29–30 字），拼接时会重复重叠部分，但区间并集覆盖全文；必须按区间并集判定"
+    },
+    "redaction_evidence": {
+      "id": "E5",
+      "source": "description",
+      "local_ref": { "rpid": null, "uname": null, "path": "description" },
+      "original_text": "合作请联系 @老王说AI 获取 AI工具模板，注明来意即可。",
+      "sent_text": "合作请联系 @用户1 获取 AI工具模板，注明来意即可。",
+      "redactions": [{ "original": "@老王说AI", "sent": "@用户1" }],
+      "original_span": [0, 22],
+      "quote_sent": "合作请联系 @用户1 获取 AI工具模板",
+      "quote_original": "合作请联系 @老王说AI 获取 AI工具模板"
+    }
+  },
+  "fixture_e": {
+    "note": "10 条样本：7 条同时有 title_claim 与 audience_reaction；1 条仅标题；2 条素材不足。分析文件=8，A4=7，标题统计=8。",
+    "videos": [
+      { "bvid": "BV1000000401", "has_title_claim": true, "has_non_title_claim": true },
+      { "bvid": "BV1000000402", "has_title_claim": true, "has_non_title_claim": true },
+      { "bvid": "BV1000000403", "has_title_claim": true, "has_non_title_claim": true },
+      { "bvid": "BV1000000404", "has_title_claim": true, "has_non_title_claim": true },
+      { "bvid": "BV1000000405", "has_title_claim": true, "has_non_title_claim": true },
+      { "bvid": "BV1000000406", "has_title_claim": true, "has_non_title_claim": true },
+      { "bvid": "BV1000000407", "has_title_claim": true, "has_non_title_claim": true },
+      { "bvid": "BV1000000408", "has_title_claim": true, "has_non_title_claim": false },
+      { "bvid": "BV1000000409", "has_title_claim": false, "has_non_title_claim": false },
+      { "bvid": "BV1000000410", "has_title_claim": false, "has_non_title_claim": false }
+    ]
+  },
+  "model_input": {
+    "bvid": "BV1000000301",
+    "title": "AI工具实测：我踩过的 5 个坑",
+    "description": "这期视频把最近半年用过的工具重新梳理了一遍，从写作、翻译、剪辑到代码补全都有涉及，也补充了几个踩坑之后才知道的细节，顺便回答了几个评论区反复出现的问题。每个工具都给了具体的成本和使用场景对比，也说明了哪些场景其实没必要上付费版。视频里提到的模板和提示词都整理在评论区置顶，想看更细的部署步骤可以翻上一条视频。合作请联系 @老王说AI 获取 AI工具模板，注明来意即可。后面还会补一期关于本地模型和云端模型成本对比的内容，感兴趣可以点个关注。",
+    "comment": {
+      "rpid": 123456,
+      "uname": "小明",
+      "message": "这个视频我反复看了三遍，前面的演示确实有点拖，不过后面那一段总结还算到位。AI工具最怕的就是找不到信息就喜欢瞎编，这句话我在评论区看到好几次了。希望 up 主下次多讲一点部署细节。"
+    }
+  }
+}

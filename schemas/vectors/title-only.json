@@ -1,0 +1,41 @@
+{
+  "bvid": "BV1624BD3A64",
+  "meta": {
+    "title": "视频样本 D3A64",
+    "author": "样本作者 7eef1",
+    "pubdate": "2026-10-31 18:00",
+    "duration_s": 356,
+    "play": 688819,
+    "like": 14833,
+    "coin": 170,
+    "favorite": 4149,
+    "share": 95,
+    "reply": 262,
+    "danmaku": 219,
+    "url": "https://www.bilibili.com/video/BV1624BD3A64"
+  },
+  "evidence_level": "metadata_only",
+  "structure": [],
+  "hook": null,
+  "highlights": [
+    {
+      "claim_type": "title_claim",
+      "evidence_source": "title",
+      "verification": "verified",
+      "evidence_id": "E0",
+      "quote": "视频样本 D3A64",
+      "type": "insight",
+      "strength": 3,
+      "why": "只说明标题包含否定式断言；不推断口播内容，也不计入 A4 的非标题门槛"
+    }
+  ],
+  "virality": {
+    "status": "hypothesis",
+    "title_formula": "否定式断言 + 普遍痛点",
+    "emotion": ["curiosity", "frustration"],
+    "audience": "对 AI 输出质量不满的效率工具用户",
+    "share_reason": "推测：说出共同体验"
+  },
+  "scores": { "hook": null, "structure": null, "evidence": 4, "emotion": 5 },
+  "risks": ["仅标题证据，无法验证内容层结论"]
+}

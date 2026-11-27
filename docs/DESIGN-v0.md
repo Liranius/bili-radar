@@ -212,7 +212,7 @@ data/runs/<run_id>/               # run_id = 20261126T201500-AI工具-<params8>
 
 幂等与恢复规则：
 
-- `run_id` 含时间戳与参数短哈希，**同日重跑不会撞目录**；
+- `run_id` = 时间戳 + 参数短哈希 + 随机后缀，**同秒同参数也不会撞目录**；产物先写临时文件再原子替换；
 - 每个阶段在 `manifest.json` 记录输入哈希（关键词/时间窗/过滤规则/素材哈希）；输入变了就重新执行，不沿用旧产物；
 - 产物**先写临时文件再原子改名**，避免半截文件；
 - 阶段成功的判定是"写入完成 + 校验通过"，不是"文件存在"；
@@ -225,13 +225,13 @@ data/runs/<run_id>/               # run_id = 20261126T201500-AI工具-<params8>
 
 | 情形 | 判定 | 动作 | 停止范围 | 恢复 |
 | --- | --- | --- | --- | --- |
-| 平台拦截：HTTP 412/429、业务码 `-412`/`-352` | 风控 | 尊 `Retry-After`；无则退避 60/180/300s 各一次 | 仍拦截 → **本命令当日停止** | 次日或手动解除 |
+| 平台拦截：HTTP 412/429、业务码 `-412`/`-352` | 风控 | 尊 `Retry-After`；无则退避 60/180/300s 各一次 | 仍拦截 → **中止整条命令**（退出码 3），保存部分产物并写 `state/limits.json` | 次日或手动解除 |
 | 普通瞬时：5xx、网络错误、非 JSON | 可重试 | 20/45/90s 退避，最多 3 次 | 仍失败 → 记该条 `failed`，继续下一条；累计 3 条 failed → 停止本命令 | 下次运行 |
 | 单条不可用：`-404`/`62002`/`62004`/私有 | 不可用 | 不重试 | 仅该条 | 不恢复 |
 | 日预算：300 请求 | 硬上限 | 达到即停 | 本命令 | 次日 |
 
 - 并发固定 1（硬上限 2），限速 1.5–3s/请求 + 抖动；
-- 限额与停止状态写 `state/limits.json`，**跨命令、跨运行共享**；
+- 限额与停止状态写 `state/limits.json`，**跨命令、跨运行共享**；拦截中止后当日不再请求，同日重启直接拒绝（退出码 3）；
 - `--exhaustive` 同样受此预算约束，耗尽即 `partial`；
 - 所有停止原因统一写入 `stop_reason`，其枚举与 `coverage` 的配对见 §4.8。
 
@@ -301,12 +301,17 @@ data/runs/<run_id>/               # run_id = 20261126T201500-AI工具-<params8>
 
 | coverage | stop_reason | 条件 |
 | --- | --- | --- |
-| `complete` | `natural_end` | 到达自然末页（返回条数 < `page_size` 或 `page == num_pages`）+ 各页成功 + 未检测到平台截断 + 所有候选入榜资格已判定 |
+| `complete` | `natural_end` | 到达自然末页（返回条数 < `page_size` 或 `page == num_pages`）+ 各页成功 + `platform_truncated=false` + 所有候选入榜资格已判定 |
 | `partial` | `limit_reached` | 默认模式取够 N 条后**主动提前停止** |
 | `partial` | `budget_exhausted` | 日预算或单次预算耗尽 |
 | `partial` | `page_failed` | 某一页失败（退避后仍失败） |
+| `partial` | `page_incomplete` | 成功响应缺 `data`，或平台声明还有后续页但当前页为空/过短 |
 | `partial` | `request_cap` | 达到单次请求上限 |
-| `partial` | `platform_truncated` | 检测到平台结果集上限（`numResults` 触及默认 1000） |
+| `partial` | `platform_truncated` | 已到自然末页，但结果集触达平台上限（`numResults` ≥ 1000） |
+| `partial` | `blocked` | 平台拦截重试耗尽，整条命令中止（退出码 3） |
+
+- `platform_truncated` 同时是**独立布尔事实**：它可为 `true`，而 `stop_reason` 是 `limit_reached` 或 `page_failed`（两个事实都保留）；
+- `page_incomplete` 与 `platform_truncated` 可同时为真。
 
 - `stop_reason` 必须始终存在；`complete` 只允许配 `natural_end`；
 - 默认模式（不翻到末页）落在 `partial/limit_reached`，这是正常行为，但报告必须按"已取候选"标注。
@@ -499,7 +504,7 @@ v0 恒为 `source=none`（附原因）；v0.1 起填充。
 | R2 | 结构校验与证据校验分离；`structure=[]`、`scores.*=null` 合法；缺 `evidence_source` 由 schema 拒绝；引文失配通过结构校验、在证据校验失败并排除统计；归一化命中后回填原文 | §5.4、AC-2、schema 向量 |
 | R3 | `verified` 只表示可回查且未越出证据范围；热评只支持"这位观众这样说"，弹幕可支持"某时刻出现该反应"，内容结论需文稿证据 | §5.5、AC-3 |
 | R4 | 模型输入只发送句子级片段：单句 ≤120 字、单视频 ≤8 句、单次 ≤40 句、总量 ≤4000 字；短评论不整条、长简介不整段、`@昵称` 脱敏；**同一评论的发送区间并集不得覆盖全文**（覆盖则收敛为单个 ≤40 窗口或跳过）；断言读 `.final.md` 最终输入 | §4.5、AC-4 |
-| R5 | `coverage` 与 `stop_reason` 成对：`complete/natural_end`；`partial/limit_reached`、`budget_exhausted`、`page_failed`、`request_cap`、`platform_truncated` | §4.8、AC-1 |
+| R5 | `coverage` 与 `stop_reason` 成对：`complete/natural_end`；`partial/limit_reached`、`budget_exhausted`、`page_failed`、`page_incomplete`、`request_cap`、`platform_truncated`、`blocked`；`platform_truncated` 另作独立事实字段 | §4.8、AC-1 |
 | R6 | 有无文稿以本地 `transcripts/<bvid>.json` 为准；无文稿时 `hook=null`、`structure=[]`、hook/structure 分为 `null`；仅标题结论保存产物计入标题统计、不计 A4 | §5.4、AC-2 |
 | R7 | 脱敏回查：引文先与 `sent_text` 命中，再按 `redactions` 逆映射回原文并核对 `original_span`；映射留本地、不入报告 | §5.4、AC-2 |
 
@@ -534,6 +539,10 @@ v0 恒为 `source=none`（附原因）；v0.1 起填充。
 | 11-26 | D40 | 有无文稿以本地 `transcripts/<bvid>.json` 为准 | 模型自报不可信 |
 | 11-26 | D41 | 脱敏回查先对 `sent_text` 命中，再按 `redactions` 逆映射 | 模型看不到原始昵称 |
 | 11-26 | D42 | A6 用"扣除 Agent 等待后的耗时"验收，零调用指 CLI 发起的外部模型 API 调用次数 | 总耗时与等待耗时分开记录 |
+| 11-27 | D43 | 入榜资格默认点赞率 0.005；逐条校验 `pubdate`（缺失/越窗记原因） | 与设计一致，且拦截平台返回的越窗条目 |
+| 11-27 | D44 | 覆盖度区分 `page_incomplete`；`platform_truncated` 改为独立事实，可与实际停止原因并存 | 短页/空页/缺 data 不等于自然末页 |
+| 11-27 | D45 | 拦截重试耗尽中止整条命令（退出码 3），限额与停止状态跨运行共享 | 避免 429 后继续探测、耗尽预算 |
+| 11-27 | D46 | `run_id` 加随机后缀并原子写 | 同秒同参双运行互不覆盖 |
 
 ---
 

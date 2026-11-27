@@ -18,7 +18,7 @@
 - fixture 均为人工构造，只验证逻辑；真实运行数据必须来自接口并带来源记录。
 - `schema` 校验 = L1；证据规则 = L2；报告统计 = L3。三层必须分开执行。
 - 术语见设计文档 §5.3。
-- 标注 **已运行 / 待实现**：本轮已对 13 个分析向量做 L1 校验；L2/L3 与报告断言待实现后回归。
+- 标注 **已运行 / 待实现**：13 个分析向量的 L1 校验已运行；Phase 1 的发现/限额/运行目录离线回归 29 项已运行；L2/L3 与报告断言待实现后回归。
 
 ---
 
@@ -29,8 +29,8 @@
 | 编号 | 规则 |
 | --- | --- |
 | R1.1 | 排序键：`play` 降序 → `pubdate` 降序 → `bvid` 升序；同输入同输出 |
-| R1.2 | `coverage=complete` 当且仅当：到达自然末页 + 各页成功 + 未检测到平台截断 + 所有候选入榜资格已判定；此时 `stop_reason=natural_end` |
-| R1.3 | `coverage=partial` 时 `stop_reason` 取：`limit_reached`（默认模式取够 N 条主动停止）、`budget_exhausted`、`page_failed`、`request_cap`、`platform_truncated` |
+| R1.2 | `coverage=complete` 当且仅当：到达自然末页 + 各页成功 + `platform_truncated=false` + 所有候选入榜资格已判定；此时 `stop_reason=natural_end` |
+| R1.3 | `coverage=partial` 时 `stop_reason` 取：`limit_reached`、`budget_exhausted`、`page_failed`、`page_incomplete`（响应缺 `data`，或平台声明还有后续页但当前页为空/过短）、`request_cap`、`platform_truncated`（自然末页但结果集触达上限）、`blocked`（拦截重试耗尽） |
 | R1.4 | `stop_reason` 必须始终存在，且与 `coverage` 配对：`complete` 只配 `natural_end` |
 | R1.5 | 跨页出现"下一页任一条 `play` > 上一页最小 `play`" → `ordering_anomaly=true` 并记录页码；按**已保存播放数**整体重排 |
 | R1.6 | `ordering_anomaly` 与 `coverage` 独立：可 complete+anomaly，也可 partial+无异常 |
@@ -38,7 +38,11 @@
 | R1.8 | `--exhaustive` 同样受 4.4 请求预算约束；预算耗尽即 `partial/budget_exhausted` |
 | R1.9 | `skip_seen` 只复用产物，不改变入榜资格；`--only-new` 才排除已分析视频 |
 | R1.10 | 过滤后不足 `limit` 时，N 取实际条数并列出过滤原因统计 |
-| R1.11 | 平台截断检测：`numResults` 触及平台上限（默认 1000）即记 `platform_truncated`，即使已翻到末页 |
+| R1.11 | `platform_truncated` 是**独立事实字段**：`numResults` 触及平台上限（默认 1000）即为 `true`；它可与 `limit_reached`/`page_failed` 并存，不覆盖实际停止原因 |
+| R1.12 | 平台声明还有后续页（`page < num_pages`）而当前页为空或过短时，不得判 `natural_end`；空页记 `page_incomplete`，短页继续翻下一页 |
+| R1.13 | 成功响应缺少 `data` → `page_incomplete`，不得计入已取页数 |
+| R1.14 | 平台拦截重试耗尽 → `stop_reason=blocked`，整条命令中止（退出码 3），保存部分产物，且不再发起时间窗探测 |
+| R1.15 | 运行目录唯一：同秒、同参数启动两次必须得到两个目录；产物用临时文件 + 原子替换，读取互不覆盖 |
 
 ### 1.2 Fixture A（13 条候选，3 页）
 
@@ -93,7 +97,7 @@
 
 期望：`rejected.duration_min=4`、`rejected.duration_max=6`、N=3。
 
-**Fixture D（平台截断）**：`num_results=1000`、`num_pages=50`，只取到第 1 页即检测到上限 → `partial/platform_truncated`。
+**Fixture D（平台截断）**：`num_results=1000`、`num_pages=50`。默认 `limit=5` 时第 1 页凑满即停 → `partial/limit_reached` 且 `platform_truncated=true`；`--exhaustive` 翻到末页 → `partial/platform_truncated` 且 `platform_truncated=true`。
 
 ### 1.3 用例与期望
 
@@ -104,11 +108,16 @@
 | AC-1.3 预算耗尽 | Fixture A + `--exhaustive`，取完第 1 页后预算耗尽 | `partial/budget_exhausted`；N=5；报告出现预算说明 |
 | AC-1.4 跨页逆序 | Fixture B + `--exhaustive` | `complete/natural_end`；`ordering_anomaly=true` 且记录 page=2；重排后前五 `100,90,80,75,70`；报告注明已重排 |
 | AC-1.5 取页失败 | Fixture A + `--exhaustive`，第 2 页 `-412` 退避后仍失败 | `partial/page_failed`；仅第 1 页候选；N=5 |
-| AC-1.6 平台截断 | Fixture D | `partial/platform_truncated`；不得标 complete |
+| AC-1.6 平台截断 | Fixture D，默认模式 | `partial`；`stop_reason=limit_reached`；`platform_truncated=true`；不得标 complete |
 | AC-1.7 复用不改榜 | Fixture A 连跑两次（第二次 `skip_seen=true`） | 两次 ranking 成员/顺序一致；第二次标"复用已有产物" |
 | AC-1.8 只看新视频 | AC-1.7 + `--only-new` | 返回 `50,40,35,30,20`；第一次榜单不受影响 |
 | AC-1.9 样本不足 | Fixture C + `--exhaustive` | `complete/natural_end`；N=3；`rejected.duration_min=4`、`duration_max=6`；标签"前 3" |
 | AC-1.10 同分排序 | 两条同 `play`、`pubdate` 不同 | 较新在前；同 `pubdate` 则 `bvid` 升序 |
+| AC-1.11 冻结榜单 | 同一秒、相同参数启动两次 | 两个独立运行目录；两份 `videos.json` 均可独立读取且内容不同；无 `.tmp` 残留 |
+| AC-1.12 空页但声明还有页 | 第 1 页 5 条、第 2 页 0 条、`num_pages=3` | `partial/page_incomplete`；不得 `natural_end` |
+| AC-1.13 响应缺 data | 成功响应 `{"code":0}` 无 `data` | `partial/page_incomplete`；`pages_fetched` 不增加 |
+| AC-1.14 截断后取页失败 | 第 1 页 `numResults=1000`，第 2 页失败 | `partial/page_failed` 且 `platform_truncated=true`（两个事实都在） |
+| AC-1.15 拦截中止 | 持续 429，重试耗尽 | `stop_reason=blocked`；命令退出码 3；不发起窗口探测；保存 `videos.json`/`phase0.json` |
 
 ### 1.4 断言清单
 
@@ -118,7 +127,11 @@
 4. `--exhaustive` 遇预算耗尽仍必须是 `partial`；
 5. `skip_seen` 不得改变 ranking 成员与顺序；
 6. 实际条数 N 与 `videos.json` 长度一致；
-7. `ordering_anomaly` 与 `coverage` 各自独立，缺一即失败。
+7. `ordering_anomaly` 与 `coverage` 各自独立，缺一即失败；
+8. `platform_truncated` 是独立布尔字段，可与 `page_failed`/`limit_reached` 并存；
+9. 平台声明还有页时，空页或缺 `data` 必须是 `page_incomplete`，不得 `natural_end`；
+10. `blocked` 时退出码非 0，且不得继续时间窗探测；
+11. 同秒同参运行目录不同，且无 `.tmp` 残留。
 
 ---
 
@@ -362,7 +375,8 @@ L3 统计（report）     → 只汇总 verified；failed/unverifiable 不计
 4. AC-3：用 Fixture E 渲染报告，按 R3.1–R3.8 做文本与统计断言；
 5. AC-4：读取 `analysis/jobs/<bvid>.final.md`，按 §4.3 做字符串、滑窗与"防还原"断言；
 6. AC-5：用 runtime fixtures 与运行日志核对 A1/A2/A6；
-7. 全部用例必须进 CI，失败即阻断。
+7. 离线回归（Phase 1 已运行）：29 项 pytest，覆盖发现资格/覆盖度、限速/拦截/日预算、运行目录冻结与原子写、命令中止；
+8. 全部用例必须进 CI，失败即阻断。
 
 ---
 

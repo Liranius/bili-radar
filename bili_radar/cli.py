@@ -1,4 +1,4 @@
-"""命令行入口：Phase 0 编排。"""
+"""命令行入口：Phase 0 编排（含拦截/日预算中止）。"""
 
 from __future__ import annotations
 
@@ -9,9 +9,12 @@ import time
 from .discover import (DEFAULT_FILTERS, DiscoverOptions, discover, evaluate_window_probe,
                        probe_window)
 from .http import BiliClient, BudgetExceeded
+from .limits import StopSignal
 from .log import EventLog
 from .report import render_phase0
 from .run import Run
+
+STOPPED_EXIT = 3
 
 
 def _add_common(parser: argparse.ArgumentParser) -> None:
@@ -22,8 +25,9 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--page-size", type=int, default=20, help="每页条数（默认 20）")
     parser.add_argument("--exhaustive", action="store_true", help="翻到自然末页（仍受请求预算约束）")
     parser.add_argument("--min-interval", type=float, default=2.0, help="请求间隔秒（默认 2.0）")
-    parser.add_argument("--max-requests", type=int, default=300, help="本次运行请求上限（默认 300）")
-    parser.add_argument("--state-dir", default="state", help="Cookie 与缓存目录（默认 state）")
+    parser.add_argument("--max-requests", type=int, default=300, help="单次运行请求上限（默认 300）")
+    parser.add_argument("--daily-limit", type=int, default=300, help="当日请求预算（默认 300，跨运行共享）")
+    parser.add_argument("--state-dir", default="state", help="Cookie/缓存/限额目录（默认 state）")
     parser.add_argument("--runs-dir", default="data/runs", help="运行目录根（默认 data/runs）")
     parser.add_argument("--no-cache", action="store_true", help="禁用磁盘缓存")
     parser.add_argument("--verbose", action="store_true", help="输出调试日志")
@@ -44,7 +48,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _options(args: argparse.Namespace) -> DiscoverOptions:
-    filters = dict(DEFAULT_FILTERS)
     return DiscoverOptions(
         keyword=args.keyword,
         days=args.days,
@@ -53,7 +56,7 @@ def _options(args: argparse.Namespace) -> DiscoverOptions:
         pages=args.pages,
         page_size=args.page_size,
         exhaustive=args.exhaustive,
-        filters=filters,
+        filters=dict(DEFAULT_FILTERS),
     )
 
 
@@ -63,19 +66,57 @@ def _make_client(args: argparse.Namespace, log: EventLog) -> BiliClient:
         min_interval=args.min_interval,
         cache_enabled=not args.no_cache,
         max_requests=args.max_requests,
+        daily_limit=args.daily_limit,
         log=log,
     )
+
+
+def _budget(client: BiliClient, started: float, args: argparse.Namespace) -> dict:
+    return {
+        "requests": client.stats["requests"],
+        "retries": client.stats["retries"],
+        "cache_hits": client.stats["cache_hits"],
+        "blocked": client.stats["blocked"],
+        "errors": client.stats["errors"],
+        "bytes": client.stats["bytes"],
+        "wall_clock_s": round(time.time() - started, 1),
+        "max_requests": args.max_requests,
+        "daily_limit": args.daily_limit,
+        "min_interval_s": args.min_interval,
+        "daily": client.limits.snapshot(),
+    }
 
 
 def _print_summary(run: Run, discovery: dict, budget: dict | None = None) -> None:
     coverage = discovery["coverage"]
     print("")
     print(f"运行目录：{run.path}")
-    print(f"coverage：{coverage['value']} / stop_reason：{coverage['stop_reason']}")
+    print(f"coverage：{coverage['value']} / stop_reason：{coverage['stop_reason']}"
+          f"（平台截断：{'是' if coverage.get('platform_truncated') else '否'}）")
     print(f"候选 {coverage['candidate_count']} 条，入选 {len(discovery['videos'])} 条")
     if budget:
-        print(f"请求 {budget['requests']} 次，拦截 {budget['blocked']} 次，耗时 {budget['wall_clock_s']} 秒")
-    print(f"报告：{run.path / 'report.md'}")
+        daily = budget.get("daily") or {}
+        print(f"请求 {budget['requests']} 次，拦截 {budget['blocked']} 次，耗时 {budget['wall_clock_s']} 秒；"
+              f"当日已用 {daily.get('used')}/{daily.get('daily_limit')}")
+    print(f"产物：{run.path}")
+
+
+def _write_stopped(run: Run, discovery: dict | None, budget: dict, reason: str, message: str) -> None:
+    result = {
+        "discover": discovery,
+        "window_probe": None,
+        "budget": budget,
+        "stopped": {
+            "reason": reason,
+            "message": message,
+            "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        },
+    }
+    run.write_json("phase0.json", result)
+    run.record_stage("phase0", stopped=reason, requests=budget.get("requests"),
+                     wall_clock_s=budget.get("wall_clock_s"))
+    print(f"× 运行已停止：{reason}（{message}）", file=sys.stderr)
+    print(f"部分产物已保存：{run.path}", file=sys.stderr)
 
 
 def _run_phase0(args: argparse.Namespace) -> int:
@@ -88,13 +129,24 @@ def _run_phase0(args: argparse.Namespace) -> int:
     client = _make_client(args, log)
 
     try:
-        discovery = discover(client, options, log=log)
+        try:
+            discovery = discover(client, options, log=log)
+        except StopSignal as exc:
+            _write_stopped(run, None, _budget(client, started, args), exc.reason, str(exc))
+            return STOPPED_EXIT
+
         discovery["run_id"] = run.path.name
         run.write_json("videos.json", discovery)
         run.record_stage("discover", coverage=discovery["coverage"]["value"],
                          stop_reason=discovery["coverage"]["stop_reason"],
                          candidates=discovery["coverage"]["candidate_count"],
                          requests=client.stats["requests"])
+
+        reason = discovery["coverage"]["stop_reason"]
+        if reason in ("blocked", "budget_exhausted"):
+            _write_stopped(run, discovery, _budget(client, started, args), reason,
+                           "发现阶段被拦截或预算耗尽，跳过时间窗探测")
+            return STOPPED_EXIT
 
         now = int(time.time())
         half = max(1, options.days // 2)
@@ -103,25 +155,19 @@ def _run_phase0(args: argparse.Namespace) -> int:
         second_begin = first_end + 1
         second_end = now
 
-        windows = [
-            probe_window(client, options.keyword, begin=first_begin, end=first_end,
-                         order=options.order, page_size=options.page_size, log=log),
-            probe_window(client, options.keyword, begin=second_begin, end=second_end,
-                         order=options.order, page_size=options.page_size, log=log),
-        ]
-        verdict = evaluate_window_probe(windows[0], windows[1])
+        try:
+            windows = [
+                probe_window(client, options.keyword, begin=first_begin, end=first_end,
+                             order=options.order, page_size=options.page_size, log=log),
+                probe_window(client, options.keyword, begin=second_begin, end=second_end,
+                             order=options.order, page_size=options.page_size, log=log),
+            ]
+        except StopSignal as exc:
+            _write_stopped(run, discovery, _budget(client, started, args), exc.reason, str(exc))
+            return STOPPED_EXIT
 
-        budget = {
-            "requests": client.stats["requests"],
-            "retries": client.stats["retries"],
-            "cache_hits": client.stats["cache_hits"],
-            "blocked": client.stats["blocked"],
-            "errors": client.stats["errors"],
-            "bytes": client.stats["bytes"],
-            "wall_clock_s": round(time.time() - started, 1),
-            "max_requests": args.max_requests,
-            "min_interval_s": args.min_interval,
-        }
+        verdict = evaluate_window_probe(windows[0], windows[1])
+        budget = _budget(client, started, args)
         result = {"discover": discovery, "window_probe": {"windows": windows, "verdict": verdict},
                   "budget": budget}
         run.write_json("phase0.json", result)
@@ -146,15 +192,22 @@ def _run_discover(args: argparse.Namespace) -> int:
     run = Run.create(args.runs_dir, options.keyword, params)
     log = EventLog(run.path / "events.jsonl", verbose=args.verbose, quiet=args.quiet)
     client = _make_client(args, log)
+    started = time.time()
     try:
-        discovery = discover(client, options, log=log)
+        try:
+            discovery = discover(client, options, log=log)
+        except StopSignal as exc:
+            _write_stopped(run, None, _budget(client, started, args), exc.reason, str(exc))
+            return STOPPED_EXIT
         discovery["run_id"] = run.path.name
         run.write_json("videos.json", discovery)
         run.record_stage("discover", coverage=discovery["coverage"]["value"],
                          stop_reason=discovery["coverage"]["stop_reason"],
                          candidates=discovery["coverage"]["candidate_count"],
                          requests=client.stats["requests"])
-        _print_summary(run, discovery)
+        _print_summary(run, discovery, _budget(client, started, args))
+        if discovery["coverage"]["stop_reason"] in ("blocked", "budget_exhausted"):
+            return STOPPED_EXIT
         return 0
     finally:
         client.close()

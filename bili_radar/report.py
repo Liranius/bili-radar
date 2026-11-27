@@ -80,6 +80,7 @@ def render_phase0(result: dict) -> str:
     lines.append("| --- | --- |")
     lines.append(f"| coverage | `{coverage['value']}` |")
     lines.append(f"| stop_reason | `{coverage['stop_reason']}` |")
+    lines.append(f"| 平台结果截断 | {'是（numResults 触及上限）' if coverage.get('platform_truncated') else '否'} |")
     lines.append(f"| 已取页数 | {coverage['pages_fetched']} |")
     lines.append(f"| 平台结果数 | {_num(coverage['num_results'])} |")
     lines.append(f"| 平台总页数 | {coverage.get('num_pages')} |")

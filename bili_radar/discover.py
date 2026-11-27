@@ -1,8 +1,9 @@
 """discover：关键词 + 时间窗 + 播放排序。
 
-Phase 0 关注两件事：
-1. 排名是否可复现（排序键固定、并列有确定性次序）；
-2. 覆盖度与停止原因是否如实记录（`complete/natural_end` 与各类 `partial`）。
+Phase 1 修复点：
+* 入榜前逐条校验 `pubdate`（缺失/越窗）与点赞率（默认 0.005）；
+* 覆盖度区分「自然末页」与「响应异常/提前停止」，平台截断作为独立事实保留；
+* 平台拦截重试耗尽时中止整条命令（交给 CLI 处理）。
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from .http import ApiError, BudgetExceeded
+from .limits import StopSignal
 
 SEARCH_ENDPOINT = "/x/web-interface/search/type"
 PLATFORM_RESULT_CAP = 1000
@@ -27,7 +29,7 @@ DEFAULT_FILTERS = {
     "duration_max": 7200,
     "exclude_title_regex": ["广告", "直播回放", "直播录像", "带货"],
     "min_play": 0,
-    "min_like_rate": 0.0,
+    "min_like_rate": 0.005,
 }
 
 _TAG_RE = re.compile(r"<[^>]+>")
@@ -112,24 +114,36 @@ def normalize_hit(hit: dict, *, keyword: str, page: int, position: int, now: int
     }
 
 
-def evaluate(video: dict, filters: dict) -> tuple[bool, str]:
+def evaluate(video: dict, filters: dict, begin: int, end: int) -> tuple[bool, str]:
+    """入榜资格：先校验时间，再校验时长/播放/标题/点赞率。"""
+
+    pubdate = int(video.get("pubdate") or 0)
+    if pubdate <= 0:
+        return False, "pubdate_missing"
+    if pubdate < begin or pubdate > end:
+        return False, "pubdate_outside_window"
+
     duration = int(video.get("duration_s") or 0)
     if duration and duration < int(filters.get("duration_min") or 0):
         return False, "duration_min"
     if duration and duration > int(filters.get("duration_max") or 0):
         return False, "duration_max"
-    if int(video.get("play") or 0) < int(filters.get("min_play") or 0):
+
+    play = int(video.get("play") or 0)
+    if play < int(filters.get("min_play") or 0):
         return False, "min_play"
+
     title = video.get("title") or ""
     for pattern in filters.get("exclude_title_regex") or []:
         if re.search(pattern, title):
             return False, "title_excluded"
+
+    like = video.get("like")
+    if like is None:
+        return False, "like_missing"
     min_like_rate = float(filters.get("min_like_rate") or 0)
-    if min_like_rate > 0:
-        play = int(video.get("play") or 0)
-        like = int(video.get("like") or 0)
-        if play and like / play < min_like_rate:
-            return False, "like_rate"
+    if min_like_rate > 0 and play > 0 and int(like) / play < min_like_rate:
+        return False, "like_rate"
     return True, "ok"
 
 
@@ -154,8 +168,11 @@ def search_page(
     }
     referer = "https://search.bilibili.com/all?keyword=" + urllib.parse.quote(keyword)
     payload = client.get_json(SEARCH_ENDPOINT, params, referer=referer, cache_ttl=1800)
-    data = payload.get("data") or {}
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        return {"valid": False, "items": [], "num_results": 0, "num_pages": 0}
     return {
+        "valid": True,
         "items": data.get("result") or [],
         "num_results": int(data.get("numResults") or 0),
         "num_pages": int(data.get("numPages") or data.get("pages") or 0),
@@ -164,16 +181,17 @@ def search_page(
 
 def discover(client, options: DiscoverOptions, log=None) -> dict:
     now = int(time.time())
-    begin = int(options.window_begin) if options.window_begin else now - options.days * 86400
-    end = int(options.window_end) if options.window_end else now
+    begin = int(options.window_begin) if options.window_begin is not None else now - options.days * 86400
+    end = int(options.window_end) if options.window_end is not None else now
 
     candidates: dict[str, dict] = {}
     rejected: Counter = Counter()
     pages_fetched = 0
     num_results = 0
     num_pages: Optional[int] = None
+    platform_truncated = False
+    stop_cause: Optional[str] = None
     reached_end = False
-    stop: Optional[str] = None
     ordering_pages: list[int] = []
     prev_min_play: Optional[int] = None
 
@@ -181,21 +199,38 @@ def discover(client, options: DiscoverOptions, log=None) -> dict:
         try:
             page_data = search_page(client, options.keyword, order=options.order, page=page,
                                     page_size=options.page_size, begin=begin, end=end)
+        except StopSignal as exc:
+            stop_cause = "blocked" if exc.reason == "blocked" else "budget_exhausted"
+            break
         except BudgetExceeded:
-            stop = "budget_exhausted"
+            stop_cause = "budget_exhausted"
             break
         except ApiError as exc:
             if log:
                 log.warn("discover.page_failed", f"第 {page} 页请求失败：{exc}")
-            stop = "page_failed"
+            stop_cause = "page_failed"
+            break
+
+        if not page_data["valid"]:
+            if log:
+                log.warn("discover.page_incomplete", f"第 {page} 页响应缺少 data")
+            stop_cause = "page_incomplete"
             break
 
         pages_fetched += 1
         num_results = page_data["num_results"] or num_results
         num_pages = page_data["num_pages"] or num_pages
+        if num_results >= PLATFORM_RESULT_CAP:
+            platform_truncated = True
+
         items = page_data["items"]
         if not items:
-            reached_end = True
+            if num_pages and page < num_pages:
+                if log:
+                    log.warn("discover.page_incomplete", f"第 {page} 页为空，但平台声明还有后续页")
+                stop_cause = "page_incomplete"
+            else:
+                reached_end = True
             break
 
         plays: list[int] = []
@@ -205,7 +240,7 @@ def discover(client, options: DiscoverOptions, log=None) -> dict:
                 continue
             video = normalize_hit(hit, keyword=options.keyword, page=page, position=position, now=now)
             plays.append(video["play"])
-            ok, reason = evaluate(video, options.filters)
+            ok, reason = evaluate(video, options.filters, begin, end)
             if not ok:
                 rejected[reason] += 1
                 continue
@@ -222,26 +257,28 @@ def discover(client, options: DiscoverOptions, log=None) -> dict:
                 ordering_pages.append(page)
             prev_min_play = min(plays)
 
-        if len(items) < options.page_size or (num_pages and page >= num_pages):
+        if num_pages and page >= num_pages:
+            reached_end = True
+            break
+        if not num_pages and len(items) < options.page_size:
             reached_end = True
             break
         if not options.exhaustive and len(candidates) >= options.limit:
-            stop = "limit_reached"
+            stop_cause = "limit_reached"
             break
 
-    if num_results >= PLATFORM_RESULT_CAP:
-        stop_reason = "platform_truncated"
-    elif stop in ("page_failed", "budget_exhausted"):
-        stop_reason = stop
-    elif stop == "limit_reached":
+    if stop_cause in ("blocked", "budget_exhausted", "page_failed", "page_incomplete"):
+        stop_reason = stop_cause
+    elif stop_cause == "limit_reached":
         stop_reason = "limit_reached"
     elif reached_end:
-        stop_reason = "natural_end"
+        stop_reason = "platform_truncated" if platform_truncated else "natural_end"
     else:
         stop_reason = "request_cap"
 
-    coverage = "complete" if stop_reason == "natural_end" else "partial"
-    early_stop = stop == "limit_reached"
+    coverage = "complete" if stop_reason == "natural_end" and not platform_truncated else "partial"
+    early_stop = stop_cause == "limit_reached"
+
     ranked = sorted(candidates.values(), key=lambda v: (-int(v.get("play") or 0),
                                                        -int(v.get("pubdate") or 0),
                                                        str(v.get("bvid"))))
@@ -252,7 +289,7 @@ def discover(client, options: DiscoverOptions, log=None) -> dict:
     if log:
         log.info("discover.done",
                  f"候选 {len(candidates)} 条，入选 {len(selected)} 条，coverage={coverage}/{stop_reason}",
-                 pages=pages_fetched, num_results=num_results)
+                 pages=pages_fetched, num_results=num_results, platform_truncated=platform_truncated)
 
     return {
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
@@ -278,7 +315,9 @@ def discover(client, options: DiscoverOptions, log=None) -> dict:
         "coverage": {
             "value": coverage,
             "stop_reason": stop_reason,
+            "platform_truncated": platform_truncated,
             "pages_fetched": pages_fetched,
+            "pages_requested": options.pages,
             "num_results": num_results,
             "num_pages": num_pages,
             "candidate_count": len(candidates),
@@ -286,7 +325,6 @@ def discover(client, options: DiscoverOptions, log=None) -> dict:
             "ordering_anomaly": bool(ordering_pages),
             "ordering_pages": ordering_pages,
             "early_stop": early_stop,
-            "pages_requested": options.pages,
         },
         "videos": selected,
     }
@@ -299,11 +337,18 @@ def probe_window(client, keyword: str, *, begin: int, end: int, order: str = "cl
     try:
         page_data = search_page(client, keyword, order=order, page=1, page_size=page_size,
                                 begin=begin, end=end)
+    except StopSignal:
+        raise
     except ApiError as exc:
         if log:
             log.warn("probe.failed", f"{iso_time(begin)} → {iso_time(end)} 请求失败：{exc}")
         return {"begin": begin, "end": end, "begin_iso": iso_time(begin), "end_iso": iso_time(end),
                 "error": str(exc), "count": 0, "in_window": 0, "in_window_ratio": 0.0,
+                "num_results": 0, "bvids": [], "top": [], "out_of_window": []}
+
+    if not page_data["valid"]:
+        return {"begin": begin, "end": end, "begin_iso": iso_time(begin), "end_iso": iso_time(end),
+                "error": "响应缺少 data", "count": 0, "in_window": 0, "in_window_ratio": 0.0,
                 "num_results": 0, "bvids": [], "top": [], "out_of_window": []}
 
     videos = [normalize_hit(hit, keyword=keyword, page=1, position=i, now=int(time.time()))

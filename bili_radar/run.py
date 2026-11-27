@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Optional
 
@@ -17,7 +19,8 @@ def make_run_id(keyword: str, params: dict, *, now: Optional[time.struct_time] =
     stamp = time.strftime("%Y%m%dT%H%M%S", now or time.localtime())
     slug = _SLUG_BAD.sub("-", keyword).strip("-") or "run"
     digest = hashlib.sha1(json.dumps(params, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:8]
-    return f"{stamp}-{slug[:24]}-{digest}"
+    # 同一秒、同参数也必须能各自落盘，不能互相覆盖
+    return f"{stamp}-{slug[:24]}-{digest}-{uuid.uuid4().hex[:4]}"
 
 
 class Run:
@@ -26,9 +29,13 @@ class Run:
 
     @classmethod
     def create(cls, root: str | Path, keyword: str, params: dict) -> "Run":
-        run = cls(Path(root) / make_run_id(keyword, params))
-        run.ensure(keyword=keyword, params=params)
-        return run
+        base = Path(root)
+        for _ in range(5):
+            run = cls(base / make_run_id(keyword, params))
+            if not run.path.exists():
+                run.ensure(keyword=keyword, params=params)
+                return run
+        raise RuntimeError("无法生成唯一的运行目录")
 
     def ensure(self, *, keyword: str = "", params: Optional[dict] = None) -> "Run":
         self.path.mkdir(parents=True, exist_ok=True)
@@ -52,17 +59,19 @@ class Run:
         except (OSError, ValueError):
             return default
 
-    def write_json(self, relative: str, payload: Any) -> Path:
+    def _atomic_write(self, relative: str, text: str) -> Path:
         path = self.path / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
         return path
 
+    def write_json(self, relative: str, payload: Any) -> Path:
+        return self._atomic_write(relative, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+
     def write_text(self, relative: str, text: str) -> Path:
-        path = self.path / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-        return path
+        return self._atomic_write(relative, text)
 
     def record_stage(self, stage: str, **fields: Any) -> None:
         manifest = self.read_json("manifest.json", {}) or {}

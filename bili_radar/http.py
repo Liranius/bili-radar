@@ -16,6 +16,7 @@ from typing import Any, Mapping, Optional
 
 import requests
 
+from .limits import DailyBudgetExceeded, LimitStore, RunStopped, StopSignal
 from .log import EventLog
 
 API_ROOT = "https://api.bilibili.com"
@@ -58,6 +59,13 @@ class ApiError(Exception):
 
 class BudgetExceeded(Exception):
     """本次运行请求数达到 --max-requests。"""
+
+
+class BlockedStop(StopSignal):
+    """平台拦截重试耗尽，应中止整条命令。"""
+
+    def __init__(self) -> None:
+        super().__init__("blocked", "平台拦截（412/429/-352）重试耗尽，本次运行停止")
 
 
 class RateLimiter:
@@ -135,6 +143,8 @@ class BiliClient:
         timeout: float = 25,
         cache_enabled: bool = True,
         max_requests: int = 300,
+        daily_limit: int = 300,
+        limits: Optional[LimitStore] = None,
         log: Optional[EventLog] = None,
     ) -> None:
         self.state_dir = Path(state_dir)
@@ -145,6 +155,7 @@ class BiliClient:
         self.block_backoff = list(block_backoff)
         self.transient_backoff = list(transient_backoff)
         self.max_requests = max(1, int(max_requests))
+        self.limits = limits or LimitStore(self.state_dir / "limits.json", daily_limit)
 
         self.session = requests.Session()
         self.session.headers.update({
@@ -199,6 +210,7 @@ class BiliClient:
     def _count_request(self) -> None:
         if self.stats["requests"] >= self.max_requests:
             raise BudgetExceeded(f"已达到本次运行请求上限 {self.max_requests}")
+        self.limits.consume()
         self.stats["requests"] += 1
 
     def bootstrap(self) -> None:
@@ -292,6 +304,9 @@ class BiliClient:
                 self.stats["blocked"] += 1
             if last_error is None or not last_error.transient or attempt >= self.max_attempts:
                 self.stats["errors"] += 1
+                if last_error is not None and last_error.blocked:
+                    self.limits.mark_stopped("blocked")
+                    raise BlockedStop() from None
                 raise last_error or ApiError("unknown", "请求失败")
 
             self.stats["retries"] += 1

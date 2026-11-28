@@ -37,6 +37,17 @@
       "enum": ["transcript", "comments", "metadata_only"],
       "description": "transcript=有文稿；comments=仅评论/弹幕；metadata_only=仅元数据。只要存在至少一条 verified 结论就产出分析文件；A4 另要求存在 verified 的非标题结论。"
     },
+    "transcript": {
+      "type": "object",
+      "description": "由 L2 从本地 transcripts/<bvid>.json 回填，不信任模型自报。",
+      "required": ["source", "chars"],
+      "additionalProperties": false,
+      "properties": {
+        "source": { "enum": ["cc_subtitle", "ai_subtitle", "asr", "other_subtitle", "mixed", "none"] },
+        "chars": { "type": "integer", "minimum": 0 },
+        "coverage": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
     "structure": {
       "type": "array",
       "minItems": 0,

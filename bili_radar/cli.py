@@ -5,16 +5,30 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+from pathlib import Path
 
+from .analyze import collect, emit_jobs
 from .discover import (DEFAULT_FILTERS, DiscoverOptions, discover, evaluate_window_probe,
                        probe_window)
+from .fetch import FetchOptions, fetch_run
 from .http import BiliClient, BudgetExceeded
 from .limits import StopSignal
 from .log import EventLog
 from .report import render_phase0
+from .report_analysis import write_outputs
 from .run import Run
 
 STOPPED_EXIT = 3
+
+
+def _add_client_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--min-interval", type=float, default=2.0, help="请求间隔秒（默认 2.0）")
+    parser.add_argument("--max-requests", type=int, default=300, help="单次运行请求上限（默认 300）")
+    parser.add_argument("--daily-limit", type=int, default=300, help="当日请求预算（默认 300，跨运行共享）")
+    parser.add_argument("--state-dir", default="state", help="Cookie/缓存/限额目录（默认 state）")
+    parser.add_argument("--no-cache", action="store_true", help="禁用磁盘缓存")
+    parser.add_argument("--verbose", action="store_true", help="输出调试日志")
+    parser.add_argument("--quiet", action="store_true", help="不输出进度")
 
 
 def _add_common(parser: argparse.ArgumentParser) -> None:
@@ -24,18 +38,12 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--pages", type=int, default=3, help="最多翻页数（默认 3）")
     parser.add_argument("--page-size", type=int, default=20, help="每页条数（默认 20）")
     parser.add_argument("--exhaustive", action="store_true", help="翻到自然末页（仍受请求预算约束）")
-    parser.add_argument("--min-interval", type=float, default=2.0, help="请求间隔秒（默认 2.0）")
-    parser.add_argument("--max-requests", type=int, default=300, help="单次运行请求上限（默认 300）")
-    parser.add_argument("--daily-limit", type=int, default=300, help="当日请求预算（默认 300，跨运行共享）")
-    parser.add_argument("--state-dir", default="state", help="Cookie/缓存/限额目录（默认 state）")
     parser.add_argument("--runs-dir", default="data/runs", help="运行目录根（默认 data/runs）")
-    parser.add_argument("--no-cache", action="store_true", help="禁用磁盘缓存")
-    parser.add_argument("--verbose", action="store_true", help="输出调试日志")
-    parser.add_argument("--quiet", action="store_true", help="不输出进度")
+    _add_client_args(parser)
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="bili-radar", description="B站热门视频爆点分析工具（Phase 0）")
+    parser = argparse.ArgumentParser(prog="bili-radar", description="B站热门视频爆点分析工具")
     sub = parser.add_subparsers(dest="command", required=True)
 
     phase0 = sub.add_parser("phase0", help="匿名发现 + 双时间窗复验 + 请求预算实测")
@@ -43,6 +51,32 @@ def build_parser() -> argparse.ArgumentParser:
 
     disc = sub.add_parser("discover", help="只跑发现链路，输出 videos.json")
     _add_common(disc)
+
+    fetch = sub.add_parser("fetch", help="采集详情、评论、弹幕与封面")
+    fetch.add_argument("--run-dir", default="latest", help="运行目录或 latest（默认 latest）")
+    fetch.add_argument("--runs-dir", default="data/runs", help="运行目录根（默认 data/runs）")
+    fetch.add_argument("--comments-pages", type=int, default=2, help="评论翻页数（默认 2）")
+    fetch.add_argument("--no-danmaku", action="store_true", help="不采弹幕")
+    fetch.add_argument("--no-cover", action="store_true", help="不下载封面")
+    fetch.add_argument("--force", action="store_true", help="已有产物也重新采集")
+    fetch.add_argument("--limit", type=int, default=0, help="只处理前 N 条（0=全部）")
+    _add_client_args(fetch)
+
+    analyze = sub.add_parser("analyze", help="生成任务书或收集模型输出")
+    analyze.add_argument("--run-dir", default="latest", help="运行目录或 latest（默认 latest）")
+    analyze.add_argument("--runs-dir", default="data/runs", help="运行目录根（默认 data/runs）")
+    mode = analyze.add_mutually_exclusive_group()
+    mode.add_argument("--emit-jobs", action="store_true", help="生成任务书（默认）")
+    mode.add_argument("--collect", action="store_true", help="校验 analysis/out 下的 JSON")
+    analyze.add_argument("--limit", type=int, default=0, help="只处理前 N 条（0=全部）")
+    analyze.add_argument("--verbose", action="store_true", help="输出调试日志")
+    analyze.add_argument("--quiet", action="store_true", help="不输出进度")
+
+    report = sub.add_parser("report", help="聚合已通过校验的分析，输出 Markdown/CSV/JSONL")
+    report.add_argument("--run-dir", default="latest", help="运行目录或 latest（默认 latest）")
+    report.add_argument("--runs-dir", default="data/runs", help="运行目录根（默认 data/runs）")
+    report.add_argument("--format", default="md,csv,jsonl", help="输出格式，逗号分隔（默认 md,csv,jsonl）")
+    report.add_argument("--quiet", action="store_true", help="不输出进度")
 
     return parser
 
@@ -171,7 +205,7 @@ def _run_phase0(args: argparse.Namespace) -> int:
         result = {"discover": discovery, "window_probe": {"windows": windows, "verdict": verdict},
                   "budget": budget}
         run.write_json("phase0.json", result)
-        run.write_text("report.md", render_phase0(result))
+        run.write_text("phase0-report.md", render_phase0(result))
         run.record_stage("phase0", verdict=verdict["verdict"], requests=budget["requests"],
                          wall_clock_s=budget["wall_clock_s"])
 
@@ -213,6 +247,87 @@ def _run_discover(args: argparse.Namespace) -> int:
         client.close()
 
 
+def _run_fetch(args: argparse.Namespace) -> int:
+    run = Run.resolve(args.run_dir, args.runs_dir)
+    log = EventLog(run.path / "events.jsonl", verbose=args.verbose, quiet=args.quiet)
+    client = _make_client(args, log)
+    options = FetchOptions(
+        comments_pages=args.comments_pages,
+        with_danmaku=not args.no_danmaku,
+        with_cover=not args.no_cover,
+        force=args.force,
+        limit=args.limit,
+    )
+    try:
+        summary = fetch_run(client, run, options, log)
+        print("")
+        print(f"运行目录：{run.path}")
+        print(f"处理 {summary['count']} 条：{summary['status']}")
+        print(f"评论 {summary['comments_total']} 条，弹幕 {summary['danmaku_total']} 条，"
+              f"耗时 {summary['elapsed_s']} 秒")
+        print(f"请求 {client.stats['requests']} 次，拦截 {client.stats['blocked']} 次；"
+              f"当日已用 {client.limits.snapshot()['used']}/{client.limits.snapshot()['daily_limit']}")
+        return 0
+    except StopSignal as exc:
+        run.record_stage("fetch", stopped=exc.reason)
+        print(f"× 运行已停止：{exc.reason}（{exc}）", file=sys.stderr)
+        print(f"部分产物已保存：{run.path}", file=sys.stderr)
+        return STOPPED_EXIT
+    except BudgetExceeded as exc:
+        log.error("fetch.budget", str(exc))
+        print(f"× {exc}", file=sys.stderr)
+        return 2
+    finally:
+        client.close()
+
+
+def _run_analyze(args: argparse.Namespace) -> int:
+    run = Run.resolve(args.run_dir, args.runs_dir)
+    log = EventLog(run.path / "events.jsonl", verbose=args.verbose, quiet=args.quiet)
+    try:
+        if args.collect:
+            summary = collect(run, log=log)
+            print("")
+            print(f"运行目录：{run.path}")
+            print(f"通过 {summary['accepted']} 条，拒绝 {summary['rejected']} 条")
+            if summary["accepted_bvids"]:
+                print(f"通过：{', '.join(summary['accepted_bvids'])}")
+            for item in summary["rejected_items"]:
+                print(f"× {item['bvid']}")
+                for issue in item["issues"][:5]:
+                    print(f"    {issue['path']}: {issue['message']}")
+            return 0
+        summary = emit_jobs(run, limit=args.limit, log=log)
+        print("")
+        print(f"运行目录：{run.path}")
+        print(f"任务书 {summary['count']} 份：{run.path / 'analysis/jobs'}")
+        print(f"下一步：让 Agent 读取 .final.md，把结果写到 {run.path / 'analysis/out/<bvid>.json'}，"
+              f"然后执行 bili-radar analyze --collect")
+        return 0
+    except RuntimeError as exc:
+        print(f"× {exc}", file=sys.stderr)
+        return 2
+
+
+def _run_report(args: argparse.Namespace) -> int:
+    run = Run.resolve(args.run_dir, args.runs_dir)
+    formats = {item.strip() for item in str(args.format).split(",") if item.strip()}
+    unknown = formats - {"md", "csv", "jsonl"}
+    if unknown:
+        print(f"× 不支持的格式：{', '.join(sorted(unknown))}", file=sys.stderr)
+        return 2
+    result = write_outputs(run, formats=formats)
+    stats = result["stats"]
+    counts = stats["counts"]
+    print("")
+    print(f"运行目录：{run.path}")
+    print(f"分析 {counts['accepted']} 份；A4 {counts['a4']}/{counts['videos']}；"
+          f"标题统计 {counts['title_claims_videos']}")
+    for kind, path in result["outputs"].items():
+        print(f"  {kind}: {path}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -220,6 +335,12 @@ def main(argv: list[str] | None = None) -> int:
         return _run_phase0(args)
     if args.command == "discover":
         return _run_discover(args)
+    if args.command == "fetch":
+        return _run_fetch(args)
+    if args.command == "analyze":
+        return _run_analyze(args)
+    if args.command == "report":
+        return _run_report(args)
     parser.error("未知命令")
     return 2
 

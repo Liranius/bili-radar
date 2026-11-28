@@ -1,7 +1,7 @@
-"""日预算与停止状态：跨命令、跨运行共享。
+"""日预算与停止状态：跨命令、跨进程共享。
 
-`state/limits.json` 记录当天已用请求数、是否已停止及原因。任何一次请求
-都先经过这里；停止后同日再启动会直接拒绝，不再打接口。
+每次读-改-写都在同一把文件锁内完成，避免两个客户端同时启动时
+一个把另一个的 `stopped` 覆盖回 `false`。
 """
 
 from __future__ import annotations
@@ -14,22 +14,22 @@ from pathlib import Path
 from typing import Optional
 
 CN_TZ = timezone(timedelta(hours=8))
+LOCK_TIMEOUT = 10.0
+LOCK_STALE = 30.0
 
 
 class StopSignal(Exception):
-    """应当中止整条命令的信号。"""
-
     def __init__(self, reason: str, message: str = "") -> None:
         self.reason = reason
         super().__init__(message or f"运行已停止（{reason}）")
 
 
 class RunStopped(StopSignal):
-    """当日已处于停止状态。"""
+    pass
 
 
 class DailyBudgetExceeded(StopSignal):
-    """当日请求预算耗尽。"""
+    pass
 
 
 def _today() -> str:
@@ -37,17 +37,59 @@ def _today() -> str:
 
 
 class LimitStore:
-    def __init__(self, path: str | Path, daily_limit: int = 300, *, today: Optional[str] = None) -> None:
+    def __init__(self, path: str | Path, daily_limit: int = 300, *, today=None) -> None:
         self.path = Path(path)
         self.daily_limit = max(0, int(daily_limit))
-        self.today = today or _today()
+        if today is None:
+            self._clock = lambda: _today()
+        elif callable(today):
+            self._clock = today
+        else:
+            self._clock = lambda: str(today)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._record = self._load()
+        self._lock_path = self.path.with_name(self.path.name + ".lock")
+        with self._locked():
+            self._load_locked()
 
-    # ------------------------------------------------------------------ 持久化
-    def _default(self) -> dict:
+    # ---------------------------------------------------------------- 锁
+    class _Lock:
+        def __init__(self, store: "LimitStore") -> None:
+            self.store = store
+            self.fd: Optional[int] = None
+
+        def __enter__(self) -> "LimitStore._Lock":
+            deadline = time.monotonic() + LOCK_TIMEOUT
+            while True:
+                try:
+                    self.fd = os.open(self.store._lock_path, os.O_CREAT | os.O_EXCL | os.O_RDWR)
+                    return self
+                except FileExistsError:
+                    try:
+                        if time.time() - self.store._lock_path.stat().st_mtime > LOCK_STALE:
+                            self.store._lock_path.unlink(missing_ok=True)
+                            continue
+                    except OSError:
+                        pass
+                    if time.monotonic() > deadline:
+                        raise RuntimeError("等待限额文件锁超时")
+                    time.sleep(0.02)
+
+        def __exit__(self, *args) -> None:
+            if self.fd is not None:
+                os.close(self.fd)
+                self.fd = None
+            try:
+                self.store._lock_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _locked(self) -> "LimitStore._Lock":
+        return LimitStore._Lock(self)
+
+    # ---------------------------------------------------------------- 读写
+    def _default(self, current: str) -> dict:
         return {
-            "date": self.today,
+            "date": current,
             "used": 0,
             "daily_limit": self.daily_limit,
             "stopped": False,
@@ -56,16 +98,17 @@ class LimitStore:
             "updated_at": None,
         }
 
-    def _load(self) -> dict:
+    def _load_locked(self) -> dict:
+        current = self._clock()
         record: dict = {}
         if self.path.exists():
             try:
                 record = json.loads(self.path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 record = {}
-        if record.get("date") != self.today:
-            record = self._default()
-            self._save(record)
+        if record.get("date") != current:
+            record = self._default(current)
+            self._save_locked(record)
         record["daily_limit"] = self.daily_limit
         record.setdefault("used", 0)
         record.setdefault("stopped", False)
@@ -73,38 +116,47 @@ class LimitStore:
         record.setdefault("stopped_at", None)
         return record
 
-    def _save(self, record: Optional[dict] = None) -> None:
-        payload = dict(record if record is not None else self._record)
-        payload["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    def _save_locked(self, record: dict) -> None:
+        record["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+        tmp.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp, self.path)
 
-    # ------------------------------------------------------------------ 对外
+    # ---------------------------------------------------------------- 对外
     def snapshot(self) -> dict:
+        with self._locked():
+            record = self._load_locked()
+        used = int(record.get("used") or 0)
         return {
-            "date": self._record.get("date"),
-            "used": int(self._record.get("used") or 0),
+            "date": record.get("date"),
+            "used": used,
             "daily_limit": self.daily_limit,
-            "remaining": max(0, self.daily_limit - int(self._record.get("used") or 0)),
-            "stopped": bool(self._record.get("stopped")),
-            "stop_reason": self._record.get("stop_reason"),
-            "stopped_at": self._record.get("stopped_at"),
+            "remaining": max(0, self.daily_limit - used),
+            "stopped": bool(record.get("stopped")),
+            "stop_reason": record.get("stop_reason"),
+            "stopped_at": record.get("stopped_at"),
         }
 
     def consume(self, n: int = 1) -> None:
-        if self._record.get("stopped"):
-            raise RunStopped(str(self._record.get("stop_reason") or "stopped"),
-                             f"当日已停止（{self._record.get('stop_reason')}），拒绝继续请求")
-        used = int(self._record.get("used") or 0)
-        if used + n > self.daily_limit:
-            self.mark_stopped("daily_budget")
-            raise DailyBudgetExceeded("daily_budget", f"当日请求预算 {self.daily_limit} 次已用尽")
-        self._record["used"] = used + n
-        self._save()
+        with self._locked():
+            record = self._load_locked()
+            if record.get("stopped"):
+                raise RunStopped(str(record.get("stop_reason") or "stopped"),
+                                 f"当日已停止（{record.get('stop_reason')}），拒绝继续请求")
+            used = int(record.get("used") or 0)
+            if used + n > self.daily_limit:
+                record["stopped"] = True
+                record["stop_reason"] = "daily_budget"
+                record["stopped_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+                self._save_locked(record)
+                raise DailyBudgetExceeded("daily_budget", f"当日请求预算 {self.daily_limit} 次已用尽")
+            record["used"] = used + n
+            self._save_locked(record)
 
     def mark_stopped(self, reason: str) -> None:
-        self._record["stopped"] = True
-        self._record["stop_reason"] = reason
-        self._record["stopped_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
-        self._save()
+        with self._locked():
+            record = self._load_locked()
+            record["stopped"] = True
+            record["stop_reason"] = reason
+            record["stopped_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+            self._save_locked(record)

@@ -20,3 +20,6 @@ bili-radar = "bili_radar.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["bili_radar*"]
+
+[tool.setuptools.package-data]
+bili_radar = ["data/*.json"]

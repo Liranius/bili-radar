@@ -319,6 +319,52 @@ class BiliClient:
 
         raise last_error or ApiError("unknown", "请求失败")
 
+    def get_bytes(self, path: str, params: Optional[Mapping[str, Any]] = None,
+                  *, referer: Optional[str] = None) -> bytes:
+        """取原始字节（弹幕、封面）。同样经过限速、预算与拦截停止。"""
+
+        self.bootstrap()
+        url = path if path.startswith("http") else API_ROOT + (path if path.startswith("/") else "/" + path)
+        clean = {k: v for k, v in dict(params or {}).items() if v is not None}
+        last_error: Optional[ApiError] = None
+        attempt = 0
+        while attempt < self.max_attempts:
+            attempt += 1
+            self._count_request()
+            self.limiter.acquire()
+            try:
+                response = self.session.get(url, params=clean,
+                                            headers={"Referer": referer} if referer else None,
+                                            timeout=self.timeout)
+            except requests.RequestException as exc:
+                last_error = ApiError("network", str(exc))
+            else:
+                self.stats["bytes"] += len(response.content or b"")
+                if response.status_code != 200:
+                    last_error = ApiError(response.status_code, response.text[:120],
+                                          http_status=response.status_code)
+                else:
+                    return response.content or b""
+
+            if last_error is not None and last_error.blocked:
+                self.stats["blocked"] += 1
+            if last_error is None or not last_error.transient or attempt >= self.max_attempts:
+                self.stats["errors"] += 1
+                if last_error is not None and last_error.blocked:
+                    self.limits.mark_stopped("blocked")
+                    raise BlockedStop() from None
+                raise last_error or ApiError("unknown", "请求失败")
+
+            self.stats["retries"] += 1
+            delay = self._backoff_for(last_error)
+            if last_error.blocked:
+                self.limiter.penalize(min(delay, 30))
+            self.log.warn("http.retry", f"{last_error}；{delay:.0f}s 后重试（第 {attempt} 次）",
+                          code=str(last_error.code), backoff=delay)
+            time.sleep(delay)
+
+        raise last_error or ApiError("unknown", "请求失败")
+
     def close(self) -> None:
         self.save_cookies()
         try:

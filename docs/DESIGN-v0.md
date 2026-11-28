@@ -50,7 +50,7 @@
 | # | 标准 | 判定方式 |
 | --- | --- | --- |
 | A1 | 10 条视频，≥9 条**记录级**元数据完整 | 每条记录必须含 `play/like/coin/favorite/share/reply/danmaku/duration_s/pubdate` 九项非空；不足 9 条即失败（不再用"字段非空率"混算）；样本见 [AC-5.1](./ACCEPTANCE-v0.md) |
-| A2 | ≥8 条有可用增强信号，且失败可区分 | 热评 ≥20 条或弹幕 ≥50 条；采集失败单列 `fetch_failed`，不得与"视频本身评论少"混为一谈；对照见 [AC-5.2](./ACCEPTANCE-v0.md) |
+| A2 | 非空样本中，至少 80% 的视频具有可用增强信号时 A2 达标；空榜单无法判定 | 热评 ≥20 条或弹幕 ≥50 条；采集失败单列 `fetch_failed`，不得与"视频本身评论少"混为一谈；对照见 [AC-5.2](./ACCEPTANCE-v0.md) |
 | A3 | 所有产出的分析 100% 通过结构校验 | schema 校验 + 测试向量回归 |
 | A4 | ≥7/10 条视频产出**有证据**的分析 | 每条至少有 1 条 `verification=verified` 且 `claim_type≠title_claim` 的结论；**所有进入统计的引文 100% 可回查** |
 | A5 | 没有无依据结论进入统计 | 证据校验失败即拒收；`failed`/`unverifiable` 一律不计入 |
@@ -206,6 +206,8 @@ data/runs/<run_id>/               # run_id = 20261126T201500-AI工具-<params8>
 ├── analysis/jobs/<bvid>.md       # Agent 任务书（含可发送字段清单）
 ├── analysis/jobs/<bvid>.final.md # 最终业务输入：任务书 + 追加证据片段，唯一发送内容
 ├── analysis/<bvid>.json          # 通过两层校验
+├── phase0-report.md              # Phase 0 报告（发现 + 时间窗）
+├── report.md / summary.csv / analysis.jsonl  # 跨视频分析报告
 ├── rejected/<bvid>.json          # 校验失败的原样输出 + 原因
 └── report.md / summary.csv / analysis.jsonl
 ```

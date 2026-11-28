@@ -169,7 +169,7 @@ def search_page(
     referer = "https://search.bilibili.com/all?keyword=" + urllib.parse.quote(keyword)
     payload = client.get_json(SEARCH_ENDPOINT, params, referer=referer, cache_ttl=1800)
     data = payload.get("data")
-    if not isinstance(data, dict):
+    if not isinstance(data, dict) or not data:
         return {"valid": False, "items": [], "num_results": 0, "num_pages": 0}
     return {
         "valid": True,

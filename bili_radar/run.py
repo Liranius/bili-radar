@@ -37,6 +37,28 @@ class Run:
                 return run
         raise RuntimeError("无法生成唯一的运行目录")
 
+    @classmethod
+    def latest(cls, root: str | Path = DEFAULT_RUNS_ROOT) -> "Run":
+        base = Path(root)
+        candidates = [p for p in base.glob("*") if (p / "manifest.json").exists()] if base.exists() else []
+        if not candidates:
+            raise FileNotFoundError(f"{base} 下还没有任何运行记录，先执行 bili-radar discover")
+        return cls(max(candidates, key=lambda p: (p / "manifest.json").stat().st_mtime))
+
+    @classmethod
+    def resolve(cls, location: str | Path | None = None,
+                root: str | Path = DEFAULT_RUNS_ROOT) -> "Run":
+        if not location or str(location) in ("latest", ""):
+            return cls.latest(root)
+        path = Path(location)
+        if not path.exists():
+            candidate = Path(root) / str(location)
+            if candidate.exists():
+                path = candidate
+        if not path.exists():
+            raise FileNotFoundError(f"运行目录不存在：{path}")
+        return cls(path)
+
     def ensure(self, *, keyword: str = "", params: Optional[dict] = None) -> "Run":
         self.path.mkdir(parents=True, exist_ok=True)
         if not (self.path / "manifest.json").exists():
@@ -72,6 +94,14 @@ class Run:
 
     def write_text(self, relative: str, text: str) -> Path:
         return self._atomic_write(relative, text)
+
+    def write_bytes(self, relative: str, data: bytes) -> Path:
+        path = self.path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
+        return path
 
     def record_stage(self, stage: str, **fields: Any) -> None:
         manifest = self.read_json("manifest.json", {}) or {}

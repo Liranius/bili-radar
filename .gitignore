@@ -1,8 +1,8 @@
 /.idea/
 
 # 运行期数据与登录态：绝不入库
-data/
-state/
+/data/
+/state/
 
 # Python
 __pycache__/
@@ -10,6 +10,8 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 pytest-cache-files-*/
+build/
+dist/
 
 # Keep raw transcripts and private workbench captures local.
 /docs/*对话记录*.md

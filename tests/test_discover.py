@@ -162,6 +162,14 @@ def test_missing_data_is_incomplete():
     assert result["coverage"]["pages_fetched"] == 0
 
 
+def test_empty_data_object_is_incomplete():
+    client = FakeClient(payloads={1: {"code": 0, "data": {}}})
+    result = discover(client, options())
+    assert result["coverage"]["value"] == "partial"
+    assert result["coverage"]["stop_reason"] == "page_incomplete"
+    assert result["coverage"]["pages_fetched"] == 0
+
+
 def test_page_failure_after_truncation_keeps_both():
     pages = {1: stable_pages()[1]}
     client = FakeClient(pages, num_results=1000, num_pages=50,

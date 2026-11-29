@@ -28,6 +28,11 @@ CLAIM_SOURCES = {
     "audience_reaction": {"comment", "danmaku"},
     "transcript_observation": {"transcript"},
 }
+CLAIM_ISSUE_RE = re.compile(r"^\$\.highlights\[\d+\]$")
+
+
+def _quote_failure_count(issues: list[dict]) -> int:
+    return sum(1 for issue in issues if CLAIM_ISSUE_RE.match(str(issue.get("path") or "")))
 
 
 def load_schema() -> dict:
@@ -313,12 +318,27 @@ def collect(run: Run, *, log: Optional[EventLog] = None) -> dict:
         raise RuntimeError(f"{out_dir} 里没有模型输出")
     videos = {str(v.get("bvid")): v for v in (run.read_json("videos.json", {}) or {}).get("videos") or []}
     schema = load_schema()
+    jobs_dir = run.path / "analysis" / "jobs"
+    job_bvids = {path.name[:-len(".final.md")] for path in jobs_dir.glob("*.final.md")} if jobs_dir.exists() else set()
     accepted: list[str] = []
     rejected: list[dict] = []
+    insufficient: list[str] = []
+    failed_claims = 0
+    skipped_old = 0
     for path in files:
         bvid = path.stem
+        if bvid not in videos:
+            issues = [{"path": "$.bvid", "message": "该 BV 不在本次冻结榜单内"}]
+            run.write_json(f"rejected/{bvid}.json",
+                           {"bvid": bvid, "layer": "L0", "issues": issues})
+            rejected.append({"bvid": bvid, "issues": issues})
+            continue
+        if not job_bvids or bvid not in job_bvids:
+            skipped_old += 1
+            continue
         # 重新收集时先撤掉该视频的旧结果，避免“通过 + 拒绝”同时留存
-        for stale in (run.path / "analysis" / f"{bvid}.json", run.path / "rejected" / f"{bvid}.json"):
+        for stale in (run.path / "analysis" / f"{bvid}.json", run.path / "rejected" / f"{bvid}.json",
+                      run.path / "insufficient" / f"{bvid}.json"):
             if stale.exists():
                 stale.unlink()
         try:
@@ -371,14 +391,27 @@ def collect(run: Run, *, log: Optional[EventLog] = None) -> dict:
         local_video["url"] = f"https://www.bilibili.com/video/{bvid}"
         normalized, issues = validate_analysis(data, local_video, evidence, transcript)
         if normalized is None:
-            run.write_json(f"rejected/{bvid}.json", {"bvid": bvid, "layer": "L2", "issues": issues, "raw": data})
-            rejected.append({"bvid": bvid, "issues": issues})
+            fatal_paths = {"$.evidence_level", "$.hook", "$.structure", "$.scores", "$.meta.duration_s"}
+            fatal = any(issue.get("path") in fatal_paths for issue in issues)
+            if fatal:
+                run.write_json(f"rejected/{bvid}.json", {"bvid": bvid, "layer": "L2", "issues": issues, "raw": data})
+                rejected.append({"bvid": bvid, "issues": issues})
+            else:
+                count = _quote_failure_count(issues)
+                failed_claims += count
+                run.write_json(f"insufficient/{bvid}.json",
+                               {"bvid": bvid, "status": "insufficient_material",
+                                "layer": "L2", "issues": issues, "failed_claims": count, "raw": data})
+                insufficient.append(bvid)
             continue
+        claim_failures = _quote_failure_count(issues)
+        failed_claims += claim_failures
         normalized["provenance"] = {
             "backend": "agent",
             "model": "session",
             "generated_at": now_iso(),
             "schema_sha": schema.get("$id", ""),
+            "failed_claims": claim_failures,
         }
         final_issues = schema_lib.validate(normalized, schema)
         if final_issues:
@@ -389,7 +422,11 @@ def collect(run: Run, *, log: Optional[EventLog] = None) -> dict:
         run.write_json(f"analysis/{bvid}.json", normalized)
         accepted.append(bvid)
         log.info("analyze.collected", f"{bvid}: 通过（{len(normalized.get('highlights') or [])} 条结论）")
-    summary = {"accepted": len(accepted), "rejected": len(rejected), "accepted_bvids": accepted,
-               "rejected_items": rejected}
-    run.record_stage("analyze_collect", accepted=len(accepted), rejected=len(rejected))
+    summary = {"accepted": len(accepted), "rejected": len(rejected),
+               "insufficient": len(insufficient), "insufficient_bvids": insufficient,
+               "failed_claims": failed_claims, "skipped_old_outputs": skipped_old,
+               "accepted_bvids": accepted, "rejected_items": rejected}
+    run.record_stage("analyze_collect", accepted=len(accepted), rejected=len(rejected),
+                     insufficient=len(insufficient), failed_claims=failed_claims,
+                     skipped_old_outputs=skipped_old)
     return summary

@@ -5,17 +5,244 @@ from __future__ import annotations
 import csv
 import copy
 import json
+import re
 import time
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from . import schema as schema_lib
 from .analyze import load_schema
 from .evidence import redact_text
+from .fetch import top_tokens
 from .run import Run
 
 SCORE_KEYS = ("hook", "structure", "evidence", "emotion")
+A7_FORBIDDEN = ("前 3 秒", "前3秒", "留人", "上涨", "增长",
+                "多数观众", "大多数观众", "证明了", "导致爆火", "剧情反转", "反转", "剧情")
+QUANTITY_RE = re.compile(r"\d+|[一二三四五六七八九十]+(?:步|个|招|种|条|件)")
+CLAIM_ISSUE_RE = re.compile(r"^\$\.highlights\[\d+\]$")
+
+
+def _unsupported_title_quantities(formula: str, title_quotes: str) -> list[str]:
+    return [token for token in QUANTITY_RE.findall(formula) if token not in title_quotes]
+
+
+def _title_feature_issues(formula: str, title_quotes: str) -> list[str]:
+    issues: list[str] = []
+    title = title_quotes.strip()
+    if re.search(r"问号|问句", formula) and not re.search(r"[?？]\s*$", title):
+        issues.append("标题并非问句")
+    if re.search(r"感叹", formula) and not re.search(r"[!！]\s*$", title):
+        issues.append("标题并非感叹句")
+    if "零成本" in formula and not re.search(r"零成本|免费|不要钱|不花钱", title):
+        issues.append("标题未直接支持零成本")
+    return issues
+
+
+def _parse_ts(value: str) -> datetime | None:
+    try:
+        return datetime.strptime(str(value), "%Y-%m-%dT%H:%M:%S%z")
+    except (TypeError, ValueError):
+        return None
+
+
+def _a6_metrics(manifest: dict) -> dict:
+    executions = manifest.get("executions") or []
+    stages = {str(entry.get("stage") or "") for entry in executions}
+    base = {
+        "status": "undetermined",
+        "pass": False,
+        "reason": "",
+        "started_at": None,
+        "ended_at": None,
+        "wall_clock_s": 0.0,
+        "agent_wait_s": 0.0,
+        "wall_clock_excluding_agent_wait_s": 0.0,
+        "cli_model_api_calls": 0,
+        "external_api_cost_cny": 0,
+        "executions": len(executions),
+        "entries": [],
+    }
+    if not executions:
+        base["reason"] = "缺少执行记录（discover 到 report）"
+        return base
+    required = ("discover", "fetch", "analyze_jobs", "analyze_collect", "report")
+    latest: dict[str, dict] = {}
+    for entry in executions:
+        latest[str(entry.get("stage") or "")] = entry
+    missing_exec = [stage for stage in required if stage not in latest]
+    if missing_exec:
+        base["reason"] = "缺少当前批次必要执行记录：" + "、".join(missing_exec)
+        return base
+    collect_entry = latest["analyze_collect"]
+    if collect_entry.get("success") is False or int(collect_entry.get("accepted") or 0) <= 0:
+        base["reason"] = "本次分析收集未成功"
+        return base
+    failed_exec = [stage for stage in required if latest[stage].get("success") is False]
+    if failed_exec:
+        base["reason"] = "当前批次执行失败：" + "、".join(failed_exec)
+        return base
+    fetch_entry = latest["fetch"]
+    if "material_count" in fetch_entry:
+        fetch_material = int(fetch_entry.get("material_count") or 0)
+    elif "processed" in fetch_entry:
+        fetch_material = int(fetch_entry.get("count") or 0)
+    else:
+        fetch_stage = (manifest.get("stages") or {}).get("fetch") or {}
+        fetch_status = fetch_stage.get("status") or {}
+        if not fetch_status:
+            base["reason"] = "缺少同次采集状态明细"
+            return base
+        fetch_execs = [entry for entry in executions if entry.get("stage") == "fetch"]
+        latest_fetch = fetch_execs[-1]
+        stage_updated = _parse_ts(fetch_stage.get("updated_at", ""))
+        fetch_started = _parse_ts(latest_fetch.get("started_at", ""))
+        fetch_ended = _parse_ts(latest_fetch.get("ended_at", ""))
+        if stage_updated is None or fetch_started is None or fetch_ended is None:
+            base["reason"] = "采集状态明细缺少有效时间"
+            return base
+        if stage_updated != fetch_ended or stage_updated < fetch_started:
+            base["reason"] = "采集状态明细不属于本次执行"
+            return base
+        for other in fetch_execs[:-1]:
+            other_start = _parse_ts(other.get("started_at", ""))
+            other_end = _parse_ts(other.get("ended_at", ""))
+            if other_start is None or other_end is None:
+                base["reason"] = "采集状态明细无法唯一归属最新一次执行"
+                return base
+            if other_start <= stage_updated <= other_end:
+                base["reason"] = "采集状态明细无法唯一归属最新一次执行"
+                return base
+        fetch_material = sum(int(count or 0) for status, count in fetch_status.items()
+                             if status in ("ok", "partial", "cached"))
+    if fetch_material <= 0 or ("count" in latest["analyze_jobs"]
+                               and int(latest["analyze_jobs"].get("count") or 0) <= 0):
+        base["reason"] = "当前批次采集或任务书为空"
+        return base
+    jobs_batch = str(latest["analyze_jobs"].get("batch") or latest["analyze_jobs"].get("ended_at") or "")
+    collect_batch = str(collect_entry.get("batch") or collect_entry.get("ended_at") or "")
+    if jobs_batch and collect_batch != jobs_batch:
+        base["reason"] = "当前批次任务书尚未收集"
+        return base
+    if any(not isinstance(entry.get("model_calls"), int) or
+           not isinstance(entry.get("cost_cny"), (int, float)) for entry in executions):
+        base["reason"] = "缺少模型调用次数或成本记录"
+        return base
+    parsed = []
+    for entry in executions:
+        started = _parse_ts(entry.get("started_at", ""))
+        ended = _parse_ts(entry.get("ended_at", ""))
+        duration = entry.get("duration_s")
+        if started is None or ended is None or not isinstance(duration, (int, float)):
+            base["reason"] = "执行记录缺少有效起止时间或耗时"
+            return base
+        parsed.append((entry, started, ended, float(duration)))
+    started_at = min(item[1] for item in parsed)
+    collect_end = max((item[2] for item in parsed
+                       if item[0].get("stage") == "analyze_collect"), default=None)
+    report_after = [item for item in parsed
+                    if item[0].get("stage") == "report" and collect_end and item[2] >= collect_end]
+    ended_at = min((item[2] for item in report_after), default=max(item[2] for item in parsed))
+    wall = max(0.0, (ended_at - started_at).total_seconds())
+    cli_intervals = [(item[1], item[2]) for item in parsed if item[0].get("stage") != "agent_wait"]
+    recorded_wait = 0.0
+    effective_wait = 0.0
+    for item in parsed:
+        if item[0].get("stage") != "agent_wait":
+            continue
+        if collect_end is not None and item[1] > collect_end:
+            continue
+        recorded_wait += item[3]
+        overlap = 0.0
+        for start, end in cli_intervals:
+            overlap += max(0.0, (min(item[2], end) - max(item[1], start)).total_seconds())
+        effective_wait += max(0.0, item[3] - overlap)
+    excluding = max(0.0, wall - effective_wait)
+    calls = sum(int(item[0].get("model_calls") or 0) for item in parsed)
+    cost = round(sum(float(item[0].get("cost_cny") or 0) for item in parsed), 2)
+    status = "pass" if excluding <= 300 and calls == 0 and cost == 0 else "fail"
+    reasons = []
+    if excluding > 300:
+        reasons.append("扣除已记录 Agent 等待后超过 300 秒")
+    if calls != 0:
+        reasons.append(f"CLI 模型调用 {calls} 次")
+    if cost != 0:
+        reasons.append(f"外部成本 {cost} 元")
+    return {
+        **base,
+        "status": status,
+        "pass": status == "pass",
+        "reason": "；".join(reasons),
+        "started_at": started_at.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "ended_at": ended_at.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "wall_clock_s": round(wall, 1),
+        "agent_wait_s": round(effective_wait, 1),
+        "agent_wait_recorded_s": round(recorded_wait, 1),
+        "wall_clock_excluding_agent_wait_s": round(excluding, 1),
+        "cli_model_api_calls": calls,
+        "external_api_cost_cny": cost,
+        "entries": [{"stage": item[0].get("stage"), "duration_s": item[3],
+                     "model_calls": item[0].get("model_calls"),
+                     "cost_cny": item[0].get("cost_cny")} for item in parsed],
+    }
+
+
+def _human_seconds(value: float) -> str:
+    if value >= 3600:
+        return f"{value / 3600:.1f} 小时"
+    if value >= 60:
+        return f"{value / 60:.1f} 分钟"
+    return f"{value:.1f} 秒"
+
+
+def lint_report(text: str) -> list[str]:
+    return [phrase for phrase in A7_FORBIDDEN if phrase in text]
+
+
+def lint_analysis_narratives(analyses: list[dict]) -> list[dict]:
+    issues: list[dict] = []
+    for analysis in analyses:
+        bvid = str(analysis.get("bvid") or "")
+        verified = [claim for claim in analysis.get("highlights") or []
+                    if claim.get("verification") == "verified"]
+        title_quotes = "".join(str(claim.get("quote") or "") for claim in verified
+                               if claim.get("claim_type") == "title_claim")
+        for claim in verified:
+            why = str(claim.get("why") or "")
+            hits = [phrase for phrase in A7_FORBIDDEN if phrase in why]
+            if claim.get("evidence_source") == "danmaku":
+                for term in ("剧情反转", "反转", "剧情", "讲了"):
+                    if term in why:
+                        hits.append(f"弹幕越界:{term}")
+                anchor = claim.get("time_anchor") or {}
+                expected = float(anchor.get("start_s") or 0)
+                for seconds in re.findall(r"(\d+(?:\.\d+)?)\s*秒", why):
+                    if abs(float(seconds) - expected) > 1:
+                        hits.append(f"时间秒数与锚点不一致:{seconds}")
+            if hits:
+                issues.append({"bvid": bvid, "field": "highlights.why",
+                               "evidence_source": claim.get("evidence_source"), "hits": hits})
+        virality = analysis.get("virality") or {}
+        for field in ("title_formula", "audience", "share_reason"):
+            text = str(virality.get(field) or "")
+            hits = [phrase for phrase in A7_FORBIDDEN if phrase in text]
+            if hits:
+                issues.append({"bvid": bvid, "field": f"virality.{field}", "hits": hits})
+        formula = str(virality.get("title_formula") or "")
+        unsupported = _unsupported_title_quantities(formula, title_quotes)
+        feature_issues = _title_feature_issues(formula, title_quotes)
+        if unsupported:
+            issues.append({"bvid": bvid, "field": "virality.title_formula",
+                           "hits": [f"数量词无标题证据:{token}" for token in unsupported]})
+        if feature_issues:
+            issues.append({"bvid": bvid, "field": "virality.title_formula", "hits": feature_issues})
+        for emotion in virality.get("emotion") or []:
+            hits = [phrase for phrase in A7_FORBIDDEN if phrase in str(emotion)]
+            if hits:
+                issues.append({"bvid": bvid, "field": "virality.emotion", "hits": hits})
+    return issues
 
 
 def _num(value: Any) -> str:
@@ -52,9 +279,11 @@ def _sanitize_export(analysis: dict, items: dict[str, dict]) -> dict:
         if isinstance(claim.get("why"), str):
             claim["why"] = redact_text(claim["why"])[0]
     virality = display.get("virality") or {}
-    for key in ("title_formula", "audience", "share_reason"):
+    for key in ("title_formula", "audience", "share_reason", "cover_text"):
         if isinstance(virality.get(key), str):
             virality[key] = redact_text(virality[key])[0]
+    if isinstance(virality.get("emotion"), list):
+        virality["emotion"] = [redact_text(str(emotion))[0] for emotion in virality["emotion"]]
     return display
 
 
@@ -74,6 +303,10 @@ def _load(run: Run) -> dict:
     if (run.path / "rejected").exists():
         for path in sorted((run.path / "rejected").glob("*.json")):
             rejected.append(path)
+    insufficient = []
+    if (run.path / "insufficient").exists():
+        for path in sorted((run.path / "insufficient").glob("*.json")):
+            insufficient.append(path)
     jobs = sorted((run.path / "analysis" / "jobs").glob("*.final.md")) \
         if (run.path / "analysis" / "jobs").exists() else []
     evidence = {bvid: run.read_json(f"evidence/{bvid}.json", {}) or {} for bvid in by_bvid}
@@ -83,6 +316,7 @@ def _load(run: Run) -> dict:
         "by_bvid": by_bvid,
         "analyses": analyses,
         "rejected": rejected,
+        "insufficient": insufficient,
         "jobs": jobs,
         "evidence": evidence,
     }
@@ -103,50 +337,73 @@ def build_stats(run: Run) -> dict:
     title_formulas: Counter = Counter()
     emotions: Counter = Counter()
     appendix: list[dict] = []
+    hypotheses: list[dict] = []
     a4 = 0
     title_n = 0
     a1 = 0
     a2 = 0
     a3_valid = 0
+    claims_total = 0
+    partition_counts: Counter = Counter()
+    danmaku_buckets: Counter = Counter()
+    danmaku_sum = 0
+    danmaku_peak_covered = 0
+    comment_texts: list[str] = []
     score_values: dict[str, list[int]] = {key: [] for key in SCORE_KEYS}
     schema = load_schema()
     analysis_by_bvid = {str(analysis["bvid"]): analysis for analysis in analyses}
+    analyses.sort(key=lambda analysis: int(by_bvid.get(str(analysis["bvid"]), {}).get("rank") or 999))
 
     for analysis in analyses:
         bvid = str(analysis["bvid"])
         video = by_bvid.get(bvid, {})
         items = {item["id"]: item for item in evidence.get(bvid, {}).get("items") or []}
-        highlights = analysis.get("highlights") or []
-        title_claims = sum(1 for claim in highlights if claim.get("claim_type") == "title_claim")
-        non_title = len(highlights) - title_claims
+        verified = [claim for claim in analysis.get("highlights") or []
+                    if claim.get("verification") == "verified"]
+        claims_total += len(verified)
+        title_claims = sum(1 for claim in verified if claim.get("claim_type") == "title_claim")
+        non_title = len(verified) - title_claims
         if title_claims:
             title_n += 1
         if non_title:
             a4 += 1
-        for claim in highlights:
+        for claim in verified:
             claim_types[str(claim.get("claim_type"))] += 1
             sources[str(claim.get("evidence_source"))] += 1
             anchor = claim.get("time_anchor") or {}
             appendix.append({
                 "bvid": bvid,
+                "evidence_id": claim.get("evidence_id", ""),
                 "claim_type": claim.get("claim_type"),
                 "evidence_source": claim.get("evidence_source"),
-                "time": f'{anchor.get("start_s", "")}s' if anchor else "",
+                "time": (f'P{anchor.get("page")} {anchor.get("start_s")}–{anchor.get("end_s")}s'
+                         if anchor else ""),
                 "quote": _display_quote(claim, items.get(str(claim.get("evidence_id")))),
                 "match": claim.get("match", ""),
                 "why": claim.get("why", ""),
             })
         virality = analysis.get("virality") or {}
-        formula = str(virality.get("title_formula") or "").strip()
-        if formula:
+        formula, _ = redact_text(str(virality.get("title_formula") or "").strip())
+        title_quotes = "".join(str(claim.get("quote") or "") for claim in verified
+                               if claim.get("claim_type") == "title_claim")
+        formula_supported = not _unsupported_title_quantities(formula, title_quotes) \
+            and not _title_feature_issues(formula, title_quotes)
+        if title_claims and formula and formula_supported:
             title_formulas[formula] += 1
-        for emotion in virality.get("emotion") or []:
-            emotions[str(emotion)] += 1
+        if formula or virality.get("emotion"):
+            hypotheses.append({
+                "bvid": bvid,
+                "title_formula": formula if formula_supported else "",
+                "emotion": [redact_text(str(emotion))[0] for emotion in virality.get("emotion") or []],
+                "audience": redact_text(str(virality.get("audience") or ""))[0],
+                "share_reason": redact_text(str(virality.get("share_reason") or ""))[0],
+            })
         scores = analysis.get("scores") or {}
-        for key in SCORE_KEYS:
-            value = scores.get(key)
-            if isinstance(value, int):
-                score_values[key].append(value)
+        if verified:
+            for key in SCORE_KEYS:
+                value = scores.get(key)
+                if isinstance(value, int):
+                    score_values[key].append(value)
 
         play = int(video.get("play") or 0)
         like = int(video.get("like") or 0)
@@ -162,7 +419,7 @@ def build_stats(run: Run) -> dict:
             "like": like,
             "like_rate": round(like / play, 6) if play else 0.0,
             "evidence_level": analysis.get("evidence_level", ""),
-            "claims": len(highlights),
+            "claims": len(verified),
             "title_claims": title_claims,
             "non_title_claims": non_title,
             "transcript_source": (analysis.get("transcript") or {}).get("source", "none"),
@@ -177,9 +434,20 @@ def build_stats(run: Run) -> dict:
     coverage = payload.get("coverage") or {}
     attempted = len(loaded["jobs"])
     rejected_count = len(loaded["rejected"])
+    insufficient_count = len(loaded["insufficient"])
     accepted = len(analyses)
-    insufficient = max(0, attempted - accepted - rejected_count)
+    pending = max(0, attempted - accepted - rejected_count - insufficient_count)
     unattempted = max(0, len(videos) - attempted)
+    failing_quotes = 0
+    for path in loaded["insufficient"]:
+        record = run.read_json(f"insufficient/{path.stem}.json", {}) or {}
+        if isinstance(record.get("failed_claims"), int):
+            failing_quotes += int(record["failed_claims"])
+        else:
+            failing_quotes += sum(1 for issue in record.get("issues") or []
+                                  if CLAIM_ISSUE_RE.match(str(issue.get("path") or "")))
+    failed_claims = sum(int((analysis.get("provenance") or {}).get("failed_claims") or 0)
+                        for analysis in analyses) + failing_quotes
 
     for video in videos:
         bvid = str(video.get("bvid") or "")
@@ -235,6 +503,18 @@ def build_stats(run: Run) -> dict:
             "a2_signal": signal_ok,
         })
 
+    for video in videos:
+        bvid = str(video.get("bvid") or "")
+        partition_counts[redact_text(str(video.get("partition") or "未分区"))[0]] += 1
+        enrich = run.read_json(f"enrich/{bvid}.json", {}) or {}
+        comment_texts.extend(str(comment.get("message") or "") for comment in enrich.get("comments") or [])
+        danmaku_sum += int((enrich.get("danmaku") or {}).get("total") or 0)
+        for peak in (enrich.get("danmaku") or {}).get("peaks") or []:
+            start = int(float(peak.get("start_s") or 0) // 30) * 30
+            count = int(peak.get("count") or 0)
+            danmaku_buckets[start] += count
+            danmaku_peak_covered += count
+
     return {
         "run_id": run.path.name,
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
@@ -245,24 +525,34 @@ def build_stats(run: Run) -> dict:
             "attempted": attempted,
             "accepted": accepted,
             "rejected": rejected_count,
-            "insufficient": insufficient,
+            "insufficient": insufficient_count,
+            "pending": pending,
             "unattempted": unattempted,
+            "failed_claims": failed_claims,
             "a1": a1,
             "a2": a2,
             "a3_valid": a3_valid,
             "a3_total": accepted,
             "a4": a4,
             "title_claims_videos": title_n,
-            "claims": sum(len(analysis.get("highlights") or []) for analysis in analyses),
+            "claims": claims_total,
         },
         "means": means,
         "claim_types": dict(claim_types),
         "sources": dict(sources),
         "title_formulas": title_formulas.most_common(5),
+        "hypotheses": hypotheses,
         "emotions": emotions.most_common(8),
+        "partitions": partition_counts.most_common(8),
+        "comment_topics": top_tokens(comment_texts, limit=8),
+        "danmaku_buckets": sorted(danmaku_buckets.items()),
+        "danmaku_total": danmaku_sum,
+        "danmaku_peak_covered": danmaku_peak_covered,
         "rows": rows,
         "audit": audit_rows,
         "appendix": appendix,
+        "a7": {"issues": lint_analysis_narratives(analyses)},
+        "a6": _a6_metrics(run.read_json("manifest.json", {}) or {}),
     }
 
 
@@ -287,7 +577,8 @@ def render_markdown(stats: dict) -> str:
     lines.append(f"- 榜单标签：**{_coverage_label(coverage, counts['videos'])}**"
                  f"（coverage=`{coverage.get('value')}`，stop_reason=`{coverage.get('stop_reason')}`）。")
     lines.append(f"- 样本：视频 {counts['videos']} 条；任务书 {counts['attempted']} 份；通过 {counts['accepted']} 份；"
-                 f"拒绝 {counts['rejected']} 份；素材不足 {counts['insufficient']} 条；未尝试 {counts['unattempted']} 条。")
+                 f"待处理 {counts['pending']}；整份拒绝 {counts['rejected']}；素材不足 {counts['insufficient']}；"
+                 f"单条引文失败 {counts['failed_claims']}。")
     if counts["videos"] == 0:
         a2_text = "无样本，无法判定"
     else:
@@ -327,11 +618,25 @@ def render_markdown(stats: dict) -> str:
     if stats["sources"]:
         lines.append("- 证据来源分布：" + "、".join(f"{k} {v}" for k, v in stats["sources"].items()) + "。")
     if stats["title_formulas"]:
-        lines.append("- 标题公式（Top 5）：")
+        lines.append("- 标题公式（Top 5，仅采用有 verified 标题证据的样本）：")
         for formula, count in stats["title_formulas"]:
             lines.append(f"  - {formula}（{count}）")
-    if stats["emotions"]:
-        lines.append("- 情绪标签：" + "、".join(f"{name} {count}" for name, count in stats["emotions"]) + "。")
+    if stats["partitions"]:
+        lines.append("- 题材/分区频次：" + "、".join(f"{name} {count}" for name, count in stats["partitions"]) + "。")
+    if stats["comment_topics"]:
+        lines.append("- 热评主题（2–4 字高频词，仅描述本次样本）："
+                     + "、".join(f"{item['token']} {item['count']}" for item in stats["comment_topics"]) + "。")
+    if stats["danmaku_buckets"]:
+        total = stats.get("danmaku_total", 0)
+        covered = stats.get("danmaku_peak_covered", 0)
+        lines.append(f"- 弹幕时间分布（30 秒桶，覆盖 {covered}/{total} 条峰值样本）："
+                     + "、".join(f"{start}–{start + 30}s {count}" for start, count in stats["danmaku_buckets"]) + "。")
+    if stats["hypotheses"]:
+        lines.append("- 传播假设（单列，不计入统计）：")
+        for item in stats["hypotheses"][:10]:
+            lines.append(f"  - {item['bvid']}：{item['title_formula'] or '—'}；"
+                         f"情绪 {', '.join(item['emotion']) or '—'}；受众 {item['audience'] or '—'}；"
+                         f"分享理由 {item['share_reason'] or '—'}")
     lines.append("- 说明：本节只描述本次样本中观察到的频次，不做因果断言。")
     lines.append("")
 
@@ -348,11 +653,11 @@ def render_markdown(stats: dict) -> str:
 
     lines.append("## 5. 证据附录")
     lines.append("")
-    lines.append("| BV | 结论类型 | 证据来源 | 时间 | 引文 | 匹配 |")
-    lines.append("| --- | --- | --- | --- | --- | --- |")
+    lines.append("| BV | E-ID | 结论类型 | 证据来源 | 时间锚点 | 引文 | 匹配 |")
+    lines.append("| --- | --- | --- | --- | --- | --- | --- |")
     for item in stats["appendix"]:
-        lines.append(f"| {item['bvid']} | {item['claim_type']} | {item['evidence_source']} | "
-                     f"{item['time']} | {item['quote']} | {item['match']} |")
+        lines.append(f"| {item['bvid']} | {item['evidence_id']} | {item['claim_type']} | {item['evidence_source']} | "
+                     f"{item['time'] or '—'} | {item['quote']} | {item['match']} |")
     lines.append("")
 
     lines.append("## 6. 数据质量")
@@ -360,10 +665,24 @@ def render_markdown(stats: dict) -> str:
     lines.append(f"- coverage：`{coverage.get('value')}` / `{coverage.get('stop_reason')}`；"
                  f"平台截断：{'是' if coverage.get('platform_truncated') else '否'}；"
                  f"排序异常：{'是' if coverage.get('ordering_anomaly') else '否'}。")
-    lines.append(f"- 任务书 {counts['attempted']} 份；通过 {counts['accepted']}；拒绝 {counts['rejected']}；"
-                 f"素材不足 {counts['insufficient']}；未尝试 {counts['unattempted']}。")
+    lines.append(f"- 任务书 {counts['attempted']} 份；通过 {counts['accepted']}；待处理 {counts['pending']}；"
+                 f"整份拒绝 {counts['rejected']}；素材不足 {counts['insufficient']}；"
+                 f"单条引文失败 {counts['failed_claims']}。")
     lines.append(f"- A1 {counts['a1']}/{counts['videos']}；A2 {counts['a2']}/{counts['videos']}；"
                  f"A3 {counts['a3_valid']}/{counts['a3_total']}；A4 {counts['a4']}/{counts['videos']}。")
+    a6 = stats.get("a6") or {}
+    if a6.get("status") == "undetermined":
+        lines.append(f"- A6 运行：无法判定（{a6.get('reason')}）。")
+    else:
+        lines.append(f"- A6 运行：扣除 Agent 等待 {_human_seconds(a6.get('wall_clock_excluding_agent_wait_s', 0))}"
+                     f"（目标 ≤300 秒，{'通过' if a6.get('pass') else '未通过'}）；"
+                     f"CLI 模型调用 {a6.get('cli_model_api_calls', 0)} 次；外部成本 {a6.get('external_api_cost_cny', 0)} 元；"
+                     f"总墙钟 {_human_seconds(a6.get('wall_clock_s', 0))}，其中 Agent 等待 "
+                     f"{_human_seconds(a6.get('agent_wait_s', 0))}。")
+        entries = a6.get("entries") or []
+        if entries:
+            lines.append("- A6 执行记录：" + "；".join(
+                f"{entry.get('stage')} {float(entry.get('duration_s') or 0):.1f}s" for entry in entries[:12]))
     lines.append(f"- 空值评分不计入均值：每条均值的 n 已单独标注。")
     lines.append("")
 
@@ -374,6 +693,14 @@ def render_markdown(stats: dict) -> str:
     lines.append("- 标题统计与非标题证据分开计数：标题类结论不能满足 A4。")
     lines.append("- 榜单是本次运行冻结的快照；平台结果集可能被截断。")
     lines.append("- 传播动因（`virality`）是假设，不计入已验证统计。")
+    lines.append("")
+    lines.append("## 8. 文本检查")
+    lines.append("")
+    a7_issues = (stats.get("a7") or {}).get("issues") or []
+    if a7_issues:
+        lines.append(f"- A7：命中 {len(a7_issues)} 条分析叙述，需复核。")
+    else:
+        lines.append("- A7：通过（未命中分析叙述禁用表述）。")
     lines.append("")
     return "\n".join(lines)
 
@@ -387,7 +714,11 @@ def write_outputs(run: Run, *, formats: set[str] | None = None) -> dict:
         outputs["md"] = str(run.path / "report.md")
     if "jsonl" in formats:
         lines = []
-        for analysis in _load(run)["analyses"]:
+        loaded = _load(run)
+        by_bvid = loaded["by_bvid"]
+        ordered = sorted(loaded["analyses"],
+                         key=lambda analysis: int(by_bvid.get(str(analysis["bvid"]), {}).get("rank") or 999))
+        for analysis in ordered:
             items = {item["id"]: item for item in (run.read_json(f"evidence/{analysis['bvid']}.json", {}) or {}).get("items") or []}
             display = _sanitize_export(analysis, items)
             lines.append(json.dumps(display, ensure_ascii=False))

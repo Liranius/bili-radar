@@ -464,6 +464,7 @@ def fetch_run(client, run: Run, options: FetchOptions, log: Optional[EventLog] =
         by_status[item["status"]] = by_status.get(item["status"], 0) + 1
     summary = {
         "count": len(results),
+        "material_count": sum(1 for item in results if item["status"] in ("ok", "partial", "cached")),
         "status": by_status,
         "comments_total": sum(item.get("comments", 0) for item in results),
         "danmaku_total": sum(item.get("danmaku", 0) for item in results),

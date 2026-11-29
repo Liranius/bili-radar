@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import json
 import shutil
+from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 from bili_radar import schema as schema_lib
 from bili_radar.analyze import collect, emit_jobs, load_schema
+from bili_radar.cli import main as cli_main
+from bili_radar.http import ApiError
 from bili_radar.report_analysis import build_stats
 from bili_radar.run import Run
 
@@ -53,6 +57,7 @@ def make_run(root: Path, *, videos: int = 1) -> Run:
         "stats": {"items": 3},
     }
     run.write_json(f"evidence/{BV}.json", evidence)
+    run.write_text(f"analysis/jobs/{BV}.final.md", "job")
     (run.path / "analysis" / "out").mkdir(parents=True, exist_ok=True)
     return run
 
@@ -214,12 +219,14 @@ def test_recollect_reject_removes_stale_analysis():
         put_vector(run, "evidence-mismatch.json")
         summary = collect(run)
         assert summary["accepted"] == 0
-        assert summary["rejected"] == 1
+        assert summary["rejected"] == 0
+        assert summary["insufficient"] == 1
         assert not (run.path / f"analysis/{BV}.json").exists()
-        assert (run.path / f"rejected/{BV}.json").exists()
+        assert (run.path / f"insufficient/{BV}.json").exists()
         counts = build_stats(run)["counts"]
         assert counts["accepted"] == 0
-        assert counts["rejected"] == 1
+        assert counts["rejected"] == 0
+        assert counts["insufficient"] == 1
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
@@ -292,6 +299,333 @@ def test_non_object_json_leaves_rejected_record():
         assert rejected["layer"] == "L0"
         assert rejected["raw"] == []
         assert build_stats(run)["counts"]["rejected"] == 1
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_collect_counts_failed_claims_per_quote():
+    root = ROOT / "data" / "_test_analyze_failed_quotes"
+    run = make_run(root)
+    path = run.path / "analysis/out" / f"{BV}.json"
+    data = json.loads((ROOT / "schemas/vectors/valid-comments-only.json").read_text(encoding="utf-8"))
+    bad_evidence = dict(data["highlights"][0])
+    bad_evidence["evidence_id"] = "E99"
+    bad_quote = dict(data["highlights"][0])
+    bad_quote["quote"] = "这条引文不存在"
+    data["highlights"].extend([bad_evidence, bad_quote])
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    try:
+        summary = collect(run)
+        assert summary["accepted"] == 1
+        assert summary["failed_claims"] == 2
+        analysis = run.read_json(f"analysis/{BV}.json")
+        assert analysis["provenance"]["failed_claims"] == 2
+        assert build_stats(run)["counts"]["failed_claims"] == 2
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_cli_fetch_all_failed_is_undetermined(monkeypatch):
+    import bili_radar.cli as cli
+
+    root = ROOT / "data" / "_test_cli_fetch_failed"
+    shutil.rmtree(root, ignore_errors=True)
+    bvid = "BV1000000801"
+
+    class FakeClient:
+        stats = {"requests": 1, "retries": 0, "cache_hits": 0, "blocked": 0, "errors": 1, "bytes": 0}
+        def __init__(self):
+            self.limits = SimpleNamespace(snapshot=lambda: {"used": 1, "daily_limit": 300})
+        def get_json(self, *args, **kwargs):
+            raise ApiError(500, "network down", http_status=500)
+        def close(self):
+            pass
+
+    def fake_discover(client, options, log=None):
+        return {
+            "query": {"keyword": options.keyword},
+            "coverage": {"value": "complete", "stop_reason": "natural_end", "candidate_count": 1},
+            "videos": [{"bvid": bvid, "aid": 1, "rank": 1, "title": "测试视频",
+                        "author": "up", "duration_s": 300, "play": 1000, "like": 100}],
+        }
+
+    monkeypatch.setattr(cli, "_make_client", lambda args, log: FakeClient())
+    monkeypatch.setattr(cli, "discover", fake_discover)
+    try:
+        assert cli_main(["discover", "--runs-dir", str(root), "--keyword", "AI工具",
+                         "--limit", "1", "--quiet"]) == 0
+        run = Run.latest(root)
+        assert cli_main(["fetch", "--run-dir", str(run.path), "--quiet"]) == 0
+        assert run.read_json(f"enrich/{bvid}.json")["status"] == "failed"
+        assert cli_main(["analyze", "--run-dir", str(run.path), "--emit-jobs", "--quiet"]) == 0
+
+        evidence = run.read_json(f"evidence/{bvid}.json")
+        title = next(item for item in evidence["items"] if item["source"] == "title")
+        analysis = {
+            "bvid": bvid,
+            "meta": {"title": "测试视频", "author": "up", "duration_s": 300},
+            "evidence_level": "metadata_only", "structure": [], "hook": None,
+            "highlights": [{
+                "claim_type": "title_claim", "evidence_source": "title",
+                "verification": "verified", "evidence_id": title["id"],
+                "quote": title["sent_text"], "type": "insight", "strength": 3,
+                "why": "标题给出主题", "match": "exact",
+            }],
+            "virality": {"status": "hypothesis", "title_formula": "陈述式标题",
+                         "emotion": ["curiosity"], "audience": "用户", "share_reason": "假设"},
+            "scores": {"hook": None, "structure": None, "evidence": 3, "emotion": 3},
+        }
+        run.write_json(f"analysis/out/{bvid}.json", analysis)
+        assert cli_main(["analyze", "--run-dir", str(run.path), "--collect", "--quiet"]) == 0
+        assert cli_main(["report", "--run-dir", str(run.path), "--format", "md", "--quiet"]) == 0
+        report = (run.path / "report.md").read_text(encoding="utf-8")
+        assert "A6 运行：无法判定" in report
+        assert "fetch" in report
+        assert (run.path / f"analysis/{bvid}.json").exists()
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_cli_old_output_outside_current_jobs_is_undetermined():
+    root = ROOT / "data" / "_test_cli_old_output"
+    shutil.rmtree(root, ignore_errors=True)
+    run = Run.create(root, "AI工具", {"days": 30})
+    bv1, bv2 = "BV1000000802", "BV1000000803"
+    run.write_json("videos.json", {"query": {"keyword": "AI工具"}, "videos": [
+        {"bvid": bv1, "rank": 1, "title": "视频1", "author": "up", "duration_s": 300, "play": 1000, "like": 100},
+        {"bvid": bv2, "rank": 2, "title": "视频2", "author": "up", "duration_s": 300, "play": 900, "like": 90},
+    ]})
+    for bvid in (bv1, bv2):
+        run.write_json(f"transcripts/{bvid}.json", {"source": "none", "chars": 0, "coverage": 0})
+    old = {"bvid": bv2, "marker": "old-analysis"}
+    run.write_json(f"analysis/{bv2}.json", old)
+    run.write_json(f"analysis/out/{bv2}.json", old)
+    try:
+        assert cli_main(["analyze", "--run-dir", str(run.path), "--emit-jobs",
+                         "--limit", "1", "--quiet"]) == 0
+        assert cli_main(["analyze", "--run-dir", str(run.path), "--collect", "--quiet"]) == 0
+        assert run.read_json(f"analysis/{bv2}.json")["marker"] == "old-analysis"
+        executions = run.read_json("manifest.json")["executions"]
+        collect_exec = [entry for entry in executions if entry["stage"] == "analyze_collect"][-1]
+        assert collect_exec["accepted"] == 0
+        assert cli_main(["report", "--run-dir", str(run.path), "--format", "md", "--quiet"]) == 0
+        report = (run.path / "report.md").read_text(encoding="utf-8")
+        assert "A6 运行：无法判定" in report
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_cli_missing_jobs_dir_keeps_old_output_out_of_batch():
+    root = ROOT / "data" / "_test_cli_missing_jobs"
+    shutil.rmtree(root, ignore_errors=True)
+    run = Run.create(root, "AI工具", {"days": 30})
+    bv1, bv2 = "BV1000000901", "BV1000000902"
+    run.write_json("videos.json", {"query": {"keyword": "AI工具"}, "videos": [
+        {"bvid": bv1, "rank": 1, "title": "视频1", "author": "up", "duration_s": 300, "play": 1000, "like": 100},
+        {"bvid": bv2, "rank": 2, "title": "视频2", "author": "up", "duration_s": 300, "play": 900, "like": 90},
+    ]})
+    run.write_json(f"analysis/{bv2}.json", {"bvid": bv2, "marker": "old-analysis"})
+    run.write_json(f"analysis/out/{bv2}.json", {"bvid": bv2, "marker": "old-output"})
+    try:
+        assert cli_main(["analyze", "--run-dir", str(run.path), "--collect", "--quiet"]) == 0
+        assert run.read_json(f"analysis/{bv2}.json")["marker"] == "old-analysis"
+        collect_exec = [entry for entry in run.read_json("manifest.json")["executions"]
+                        if entry["stage"] == "analyze_collect"][-1]
+        assert collect_exec["accepted"] == 0
+        assert cli_main(["report", "--run-dir", str(run.path), "--format", "md", "--quiet"]) == 0
+        assert "A6 运行：无法判定" in (run.path / "report.md").read_text(encoding="utf-8")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_cli_outside_frozen_list_gets_l0_even_with_current_jobs():
+    root = ROOT / "data" / "_test_cli_outside_l0"
+    shutil.rmtree(root, ignore_errors=True)
+    run = Run.create(root, "AI工具", {"days": 30})
+    bv1, bv2, outside = "BV1000000903", "BV1000000904", "BV9999999999"
+    run.write_json("videos.json", {"query": {"keyword": "AI工具"}, "videos": [
+        {"bvid": bv1, "rank": 1, "title": "视频1", "author": "up", "duration_s": 300, "play": 1000, "like": 100},
+        {"bvid": bv2, "rank": 2, "title": "视频2", "author": "up", "duration_s": 300, "play": 900, "like": 90},
+    ]})
+    for bvid in (bv1, bv2):
+        run.write_json(f"transcripts/{bvid}.json", {"source": "none", "chars": 0, "coverage": 0})
+    run.write_json(f"analysis/{bv2}.json", {"bvid": bv2, "marker": "old-analysis"})
+    run.write_json(f"analysis/out/{outside}.json", {"bvid": outside})
+    try:
+        assert cli_main(["analyze", "--run-dir", str(run.path), "--emit-jobs",
+                         "--limit", "1", "--quiet"]) == 0
+        assert cli_main(["analyze", "--run-dir", str(run.path), "--collect", "--quiet"]) == 0
+        assert (run.path / f"rejected/{outside}.json").exists()
+        rejected = run.read_json(f"rejected/{outside}.json")
+        assert rejected["layer"] == "L0"
+        assert run.read_json(f"analysis/{bv2}.json")["marker"] == "old-analysis"
+        assert cli_main(["report", "--run-dir", str(run.path), "--format", "md", "--quiet"]) == 0
+        assert "A6 运行：无法判定" in (run.path / "report.md").read_text(encoding="utf-8")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_cli_complete_flow_a6_passes_with_agent_wait(monkeypatch):
+    import bili_radar.cli as cli
+
+    root = ROOT / "data" / "_test_cli_complete_a6"
+    shutil.rmtree(root, ignore_errors=True)
+    bvid = "BV1000000701"
+
+    class FakeClient:
+        stats = {"requests": 1, "retries": 0, "cache_hits": 0, "blocked": 0, "errors": 0, "bytes": 0}
+        def __init__(self):
+            self.limits = SimpleNamespace(snapshot=lambda: {"used": 1, "daily_limit": 300})
+        def close(self):
+            pass
+
+    def fake_discover(client, options, log=None):
+        return {
+            "query": {"keyword": options.keyword},
+            "coverage": {"value": "complete", "stop_reason": "natural_end", "candidate_count": 1},
+            "videos": [{"bvid": bvid, "aid": 1, "rank": 1, "title": "测试视频",
+                        "author": "up", "duration_s": 300, "play": 1000, "like": 100}],
+        }
+
+    def fake_fetch(client, run, options, log=None):
+        run.write_json(f"transcripts/{bvid}.json", {"source": "none", "chars": 0, "coverage": 0})
+        run.write_json(f"enrich/{bvid}.json", {
+            "stat": {"view": 1000, "like": 100, "coin": 1, "favorite": 2,
+                     "share": 3, "reply": 4, "danmaku": 5},
+            "comments": [{"message": "测试评论"} for _ in range(20)],
+            "danmaku": {"total": 60, "peaks": [{"start_s": 0, "count": 60, "samples": []}], "top_tokens": []},
+            "sources": {"comments": "ok", "danmaku": "ok"},
+        })
+        return {"count": 1, "status": {"ok": 1}, "comments_total": 20, "danmaku_total": 60, "elapsed_s": 1}
+
+    monkeypatch.setattr(cli, "_make_client", lambda args, log: FakeClient())
+    monkeypatch.setattr(cli, "discover", fake_discover)
+    monkeypatch.setattr(cli, "fetch_run", fake_fetch)
+    try:
+        assert cli_main(["discover", "--runs-dir", str(root), "--keyword", "AI工具",
+                         "--limit", "1", "--quiet"]) == 0
+        run = Run.latest(root)
+        assert cli_main(["fetch", "--run-dir", str(run.path), "--quiet"]) == 0
+        assert cli_main(["analyze", "--run-dir", str(run.path), "--emit-jobs", "--quiet"]) == 0
+
+        evidence = run.read_json(f"evidence/{bvid}.json")
+        title_item = next(item for item in evidence["items"] if item["source"] == "title")
+        analysis = {
+            "bvid": bvid,
+            "meta": {"title": "测试视频", "author": "up", "duration_s": 300},
+            "evidence_level": "comments",
+            "structure": [], "hook": None,
+            "highlights": [{
+                "claim_type": "title_claim", "evidence_source": "title",
+                "verification": "verified", "evidence_id": title_item["id"],
+                "quote": title_item["sent_text"], "type": "insight", "strength": 3,
+                "why": "标题给出主题", "match": "exact",
+            }],
+            "virality": {"status": "hypothesis", "title_formula": "陈述式标题",
+                         "emotion": ["curiosity"], "audience": "用户", "share_reason": "假设"},
+            "scores": {"hook": None, "structure": None, "evidence": 3, "emotion": 3},
+        }
+        run.write_json(f"analysis/out/{bvid}.json", analysis)
+
+        manifest = run.read_json("manifest.json")
+        shifted = datetime.now().astimezone() - timedelta(seconds=420)
+        for entry in manifest["executions"]:
+            started = datetime.strptime(entry["started_at"], "%Y-%m-%dT%H:%M:%S%z") - timedelta(seconds=420)
+            ended = datetime.strptime(entry["ended_at"], "%Y-%m-%dT%H:%M:%S%z") - timedelta(seconds=420)
+            entry["started_at"] = started.strftime("%Y-%m-%dT%H:%M:%S%z")
+            entry["ended_at"] = ended.strftime("%Y-%m-%dT%H:%M:%S%z")
+        run.write_json("manifest.json", manifest)
+
+        assert cli_main(["analyze", "--run-dir", str(run.path), "--collect", "--quiet"]) == 0
+        assert cli_main(["report", "--run-dir", str(run.path), "--format", "md", "--quiet"]) == 0
+        stats = build_stats(run)
+        assert stats["a6"]["status"] == "pass"
+        assert 415 <= stats["a6"]["agent_wait_s"] <= 425
+        assert stats["a6"]["wall_clock_excluding_agent_wait_s"] < 30
+        report = (run.path / "report.md").read_text(encoding="utf-8")
+        assert "A6 运行：扣除 Agent 等待" in report and "通过" in report
+        assert str(shifted.year) in report
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_cli_second_collect_failure_keeps_a6_undetermined():
+    root = ROOT / "data" / "_test_analyze_cli_a6"
+    run = make_run(root)
+    put_vector(run, "valid-comments-only.json")
+    common = {"model_calls": 0, "cost_cny": 0, "success": True}
+    run.record_execution("discover", 5, started_at="2026-11-28T10:00:00+0800",
+                         ended_at="2026-11-28T10:00:05+0800", **common)
+    run.record_execution("fetch", 5, started_at="2026-11-28T10:00:05+0800",
+                         ended_at="2026-11-28T10:00:10+0800", count=1, material_count=1, **common)
+    run.record_execution("analyze_jobs", 2, started_at="2026-11-28T10:00:10+0800",
+                         ended_at="2026-11-28T10:00:12+0800", count=1, batch="2026-11-28T10:00:12+0800",
+                         **common)
+    try:
+        assert cli_main(["analyze", "--run-dir", str(run.path), "--collect", "--quiet"]) == 0
+        (run.path / "analysis/out" / f"{BV}.json").unlink()
+        assert cli_main(["analyze", "--run-dir", str(run.path), "--collect", "--quiet"]) == 2
+        assert cli_main(["report", "--run-dir", str(run.path), "--format", "md", "--quiet"]) == 0
+        report = (run.path / "report.md").read_text(encoding="utf-8")
+        assert "A6 运行：无法判定（本次分析收集未成功）" in report
+        assert (run.path / f"analysis/{BV}.json").exists()
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def _seed_successful_stages(run: Run) -> None:
+    manifest = run.read_json("manifest.json")
+    manifest["stages"] = {
+        "discover": {"coverage": "partial", "stop_reason": "limit_reached", "candidates": 1},
+        "fetch": {"count": 1},
+        "analyze_jobs": {"count": 1},
+        "analyze_collect": {"accepted": 1, "rejected": 0},
+    }
+    run.write_json("manifest.json", manifest)
+
+
+def test_cli_new_jobs_batch_without_collect_is_undetermined():
+    root = ROOT / "data" / "_test_analyze_cli_new_batch"
+    run = make_run(root)
+    put_vector(run, "valid-comments-only.json")
+    _seed_successful_stages(run)
+    common = {"model_calls": 0, "cost_cny": 0, "success": True}
+    run.record_execution("discover", 5, started_at="2026-11-28T10:00:00+0800",
+                         ended_at="2026-11-28T10:00:05+0800", **common)
+    run.record_execution("fetch", 5, started_at="2026-11-28T10:00:05+0800",
+                         ended_at="2026-11-28T10:00:10+0800", count=1, material_count=1, **common)
+    run.record_execution("analyze_jobs", 2, started_at="2026-11-28T10:00:10+0800",
+                         ended_at="2026-11-28T10:00:12+0800", count=1, batch="old-batch", **common)
+    try:
+        assert cli_main(["analyze", "--run-dir", str(run.path), "--collect", "--quiet"]) == 0
+        assert cli_main(["analyze", "--run-dir", str(run.path), "--emit-jobs", "--quiet"]) == 0
+        batches = [entry.get("batch") for entry in run.read_json("manifest.json")["executions"]
+                   if entry.get("stage") == "analyze_jobs"]
+        assert len(batches) == 2
+        assert len(set(batches)) == 2
+        assert cli_main(["report", "--run-dir", str(run.path), "--format", "md", "--quiet"]) == 0
+        report = (run.path / "report.md").read_text(encoding="utf-8")
+        assert "A6 运行：无法判定（当前批次任务书尚未收集）" in report
+        assert (run.path / f"analysis/{BV}.json").exists()
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_cli_missing_fetch_and_collect_executions_are_undetermined():
+    root = ROOT / "data" / "_test_analyze_cli_missing_exec"
+    run = make_run(root)
+    put_vector(run, "valid-comments-only.json")
+    _seed_successful_stages(run)
+    common = {"model_calls": 0, "cost_cny": 0, "success": True}
+    run.record_execution("discover", 5, started_at="2026-11-28T10:00:00+0800",
+                         ended_at="2026-11-28T10:00:05+0800", **common)
+    run.record_execution("analyze_jobs", 2, started_at="2026-11-28T10:00:05+0800",
+                         ended_at="2026-11-28T10:00:07+0800", count=1, batch="old-batch", **common)
+    try:
+        assert cli_main(["report", "--run-dir", str(run.path), "--format", "md", "--quiet"]) == 0
+        report = (run.path / "report.md").read_text(encoding="utf-8")
+        assert "A6 运行：无法判定（缺少当前批次必要执行记录" in report
+        assert "fetch" in report and "analyze_collect" in report
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

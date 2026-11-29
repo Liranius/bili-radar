@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 from .analyze import collect, emit_jobs
@@ -19,6 +20,14 @@ from .report_analysis import write_outputs
 from .run import Run
 
 STOPPED_EXIT = 3
+
+
+def _seconds_since(iso: str) -> float:
+    try:
+        then = datetime.strptime(iso, "%Y-%m-%dT%H:%M:%S%z")
+    except (TypeError, ValueError):
+        return 0.0
+    return max(0.0, (datetime.now().astimezone() - then).total_seconds())
 
 
 def _add_client_args(parser: argparse.ArgumentParser) -> None:
@@ -216,6 +225,7 @@ def _run_phase0(args: argparse.Namespace) -> int:
         print(f"× {exc}", file=sys.stderr)
         return 2
     finally:
+        run.record_execution("phase0", time.time() - started)
         client.close()
 
 
@@ -227,6 +237,7 @@ def _run_discover(args: argparse.Namespace) -> int:
     log = EventLog(run.path / "events.jsonl", verbose=args.verbose, quiet=args.quiet)
     client = _make_client(args, log)
     started = time.time()
+    success = False
     try:
         try:
             discovery = discover(client, options, log=log)
@@ -235,6 +246,7 @@ def _run_discover(args: argparse.Namespace) -> int:
             return STOPPED_EXIT
         discovery["run_id"] = run.path.name
         run.write_json("videos.json", discovery)
+        success = True
         run.record_stage("discover", coverage=discovery["coverage"]["value"],
                          stop_reason=discovery["coverage"]["stop_reason"],
                          candidates=discovery["coverage"]["candidate_count"],
@@ -244,6 +256,7 @@ def _run_discover(args: argparse.Namespace) -> int:
             return STOPPED_EXIT
         return 0
     finally:
+        run.record_execution("discover", time.time() - started, success=success)
         client.close()
 
 
@@ -251,6 +264,8 @@ def _run_fetch(args: argparse.Namespace) -> int:
     run = Run.resolve(args.run_dir, args.runs_dir)
     log = EventLog(run.path / "events.jsonl", verbose=args.verbose, quiet=args.quiet)
     client = _make_client(args, log)
+    started = time.time()
+    success = False
     options = FetchOptions(
         comments_pages=args.comments_pages,
         with_danmaku=not args.no_danmaku,
@@ -260,6 +275,8 @@ def _run_fetch(args: argparse.Namespace) -> int:
     )
     try:
         summary = fetch_run(client, run, options, log)
+        material = int(summary.get("material_count", summary["count"]))
+        success = material > 0
         print("")
         print(f"运行目录：{run.path}")
         print(f"处理 {summary['count']} 条：{summary['status']}")
@@ -278,18 +295,38 @@ def _run_fetch(args: argparse.Namespace) -> int:
         print(f"× {exc}", file=sys.stderr)
         return 2
     finally:
+        processed = int(summary.get("count") or 0) if 'summary' in locals() else 0
+        material = int(summary.get("material_count", processed)) if 'summary' in locals() else 0
+        run.record_execution("fetch", time.time() - started, success=material > 0,
+                             count=material, processed=processed)
         client.close()
 
 
 def _run_analyze(args: argparse.Namespace) -> int:
     run = Run.resolve(args.run_dir, args.runs_dir)
     log = EventLog(run.path / "events.jsonl", verbose=args.verbose, quiet=args.quiet)
+    started = time.time()
+    stage = "analyze_collect" if args.collect else "analyze_jobs"
+    success = False
+    accepted = 0
+    batch = ""
     try:
         if args.collect:
+            last = run.last_execution("analyze_jobs")
+            if last and last.get("ended_at"):
+                batch = str(last.get("batch") or last["ended_at"])
+                gap = _seconds_since(str(last["ended_at"]))
+                if gap > 0:
+                    run.record_agent_wait(gap, started_at=str(last["ended_at"]),
+                                          ended_at=datetime.now().astimezone().strftime("%Y-%m-%dT%H:%M:%S%z"),
+                                          batch=batch)
             summary = collect(run, log=log)
+            accepted = int(summary.get("accepted") or 0)
+            success = accepted > 0
             print("")
             print(f"运行目录：{run.path}")
-            print(f"通过 {summary['accepted']} 条，拒绝 {summary['rejected']} 条")
+            print(f"通过 {summary['accepted']} 条，整份拒绝 {summary['rejected']} 条，"
+                  f"素材不足 {summary.get('insufficient', 0)} 条，单条引文失败 {summary.get('failed_claims', 0)} 条")
             if summary["accepted_bvids"]:
                 print(f"通过：{', '.join(summary['accepted_bvids'])}")
             for item in summary["rejected_items"]:
@@ -298,6 +335,8 @@ def _run_analyze(args: argparse.Namespace) -> int:
                     print(f"    {issue['path']}: {issue['message']}")
             return 0
         summary = emit_jobs(run, limit=args.limit, log=log)
+        accepted = int(summary.get("count") or 0)
+        success = accepted > 0
         print("")
         print(f"运行目录：{run.path}")
         print(f"任务书 {summary['count']} 份：{run.path / 'analysis/jobs'}")
@@ -307,6 +346,9 @@ def _run_analyze(args: argparse.Namespace) -> int:
     except RuntimeError as exc:
         print(f"× {exc}", file=sys.stderr)
         return 2
+    finally:
+        run.record_execution(stage, time.time() - started,
+                             success=success, accepted=accepted, count=accepted, batch=batch)
 
 
 def _run_report(args: argparse.Namespace) -> int:
@@ -316,13 +358,18 @@ def _run_report(args: argparse.Namespace) -> int:
     if unknown:
         print(f"× 不支持的格式：{', '.join(sorted(unknown))}", file=sys.stderr)
         return 2
+    started = time.time()
+    result = write_outputs(run, formats=formats)
+    run.record_execution("report", time.time() - started, success=True)
+    # 第二次渲染把本次 report 执行计入 A6
     result = write_outputs(run, formats=formats)
     stats = result["stats"]
     counts = stats["counts"]
     print("")
     print(f"运行目录：{run.path}")
     print(f"分析 {counts['accepted']} 份；A4 {counts['a4']}/{counts['videos']}；"
-          f"标题统计 {counts['title_claims_videos']}")
+          f"标题统计 {counts['title_claims_videos']}；待处理 {counts['pending']}；"
+          f"素材不足 {counts['insufficient']}")
     for kind, path in result["outputs"].items():
         print(f"  {kind}: {path}")
     return 0

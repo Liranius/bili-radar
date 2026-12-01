@@ -199,6 +199,14 @@
       "items": { "type": "string", "maxLength": 200 }
     },
     "notes": { "type": "string", "maxLength": 1000 },
+    "review_flags": {
+      "type": "array",
+      "maxItems": 4,
+      "description": "需要人工注意的样本标记；由分析者写入，报告会显式提示。",
+      "items": {
+        "enum": ["title_topic_mismatch", "manual_review", "asr_low_confidence"]
+      }
+    },
     "provenance": {
       "type": "object",
       "additionalProperties": true,

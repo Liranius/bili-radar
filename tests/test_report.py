@@ -52,6 +52,18 @@ def _analysis(bvid: str, *, with_comment: bool) -> dict:
     }
 
 
+def job_text(items: list[dict]) -> str:
+    lines = ["## 证据片段（引用时必须逐字取自对应片段）"]
+    for item in items:
+        anchor = ""
+        if item.get("source") == "danmaku":
+            anchor = f" | 时间：{item.get('time_s')}s"
+        elif item.get("source") == "transcript":
+            anchor = f" | P{item.get('page')} {item.get('start_s')}–{item.get('end_s')}s"
+        lines.append(f"- [{item['id']}] source={item['source']}{anchor} | {item['sent_text']}")
+    return "\n".join(lines)
+
+
 def _enrich(play: int, *, comments: int, danmaku: int) -> dict:
     return {
         "stat": {"view": play, "like": 100, "coin": 170, "favorite": 4149,
@@ -72,21 +84,24 @@ def make_run(root: Path) -> Run:
                      "platform_truncated": True, "ordering_anomaly": False},
         "videos": videos,
     })
-    for index in (1, 2, 3):
-        run.write_text(f"analysis/jobs/BV100000000{index}.final.md", "job")
     run.write_json("enrich/BV1000000001.json", _enrich(4000, comments=25, danmaku=60))
     run.write_json("enrich/BV1000000002.json", _enrich(3000, comments=3, danmaku=0))
-    run.write_json("evidence/BV1000000001.json", {"items": [
+    evidence_one = {"items": [
         {"id": "E0", "source": "title", "sent_text": "视频1", "original_text": "视频1",
          "original_span": [0, 3], "redactions": []},
         {"id": "E1", "source": "comment", "sent_text": "合作请联系 @用户1 获取模板",
          "original_text": "合作请联系 @老王说AI 获取模板", "original_span": [0, 18],
          "redactions": [{"original": "@老王说AI", "sent": "@用户1"}]},
-    ]})
-    run.write_json("evidence/BV1000000002.json", {"items": [
+    ]}
+    evidence_two = {"items": [
         {"id": "E0", "source": "title", "sent_text": "视频2", "original_text": "视频2",
          "original_span": [0, 3], "redactions": []},
-    ]})
+    ]}
+    run.write_json("evidence/BV1000000001.json", evidence_one)
+    run.write_json("evidence/BV1000000002.json", evidence_two)
+    run.write_text("analysis/jobs/BV1000000001.final.md", job_text(evidence_one["items"]))
+    run.write_text("analysis/jobs/BV1000000002.final.md", job_text(evidence_two["items"]))
+    run.write_text("analysis/jobs/BV1000000003.final.md", "job")
     run.write_json("transcripts/BV1000000001.json", {"source": "none", "chars": 0, "coverage": 0})
     run.write_json("analysis/BV1000000001.json", _analysis("BV1000000001", with_comment=True))
     run.write_json("analysis/BV1000000002.json", _analysis("BV1000000002", with_comment=False))
@@ -854,13 +869,14 @@ def test_cli_recollect_supports_title_and_decimal_anchor():
     run.write_json("videos.json", {"query": {"keyword": "AI工具"},
                                    "videos": [{"bvid": bvid, "rank": 1, "title": "春天来了",
                                                "author": "up", "duration_s": 300, "play": 1000, "like": 100}]})
-    run.write_json(f"evidence/{bvid}.json", {"bvid": bvid, "items": [
+    evidence_items = [
         {"id": "E0", "source": "title", "sent_text": "春天来了", "original_text": "春天来了",
          "original_span": [0, 5], "redactions": []},
         {"id": "E1", "source": "danmaku", "sent_text": "第 8.5 秒出现了这条反应",
          "original_text": "第 8.5 秒出现了这条反应", "original_span": [0, 16],
          "redactions": [], "time_s": 8.5, "page": 1},
-    ]})
+    ]
+    run.write_json(f"evidence/{bvid}.json", {"bvid": bvid, "items": evidence_items})
     run.write_json(f"transcripts/{bvid}.json", {"source": "none", "chars": 0, "coverage": 0})
     analysis = _make_analysis(bvid, [
         {**_claim("title", source="title"), "quote": "春天来了"},
@@ -869,7 +885,7 @@ def test_cli_recollect_supports_title_and_decimal_anchor():
          "why": "第 8.5 秒出现了这条反应"},
     ], formula="零成本")
     analysis["highlights"][1]["time_anchor"] = {"page": 1, "start_s": 8.5, "end_s": 8.5}
-    run.write_text(f"analysis/jobs/{bvid}.final.md", "job")
+    run.write_text(f"analysis/jobs/{bvid}.final.md", job_text(evidence_items))
     run.write_json(f"analysis/out/{bvid}.json", analysis)
     try:
         assert cli_main(["analyze", "--run-dir", str(run.path), "--collect", "--quiet"]) == 0

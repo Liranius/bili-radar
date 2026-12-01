@@ -20,6 +20,20 @@ BV = "BV1624BD3A64"
 TITLE = "视频样本 D3A64"
 
 
+def job_text(items: list[dict]) -> str:
+    """按 build_job 的格式生成任务书里的证据行，供 collect 复核“实际发送”。"""
+
+    lines = ["## 证据片段（引用时必须逐字取自对应片段）"]
+    for item in items:
+        anchor = ""
+        if item.get("source") == "danmaku":
+            anchor = f" | 时间：{item.get('time_s')}s"
+        elif item.get("source") == "transcript":
+            anchor = f" | P{item.get('page')} {item.get('start_s')}–{item.get('end_s')}s"
+        lines.append(f"- [{item['id']}] source={item['source']}{anchor} | {item['sent_text']}")
+    return "\n".join(lines)
+
+
 def make_run(root: Path, *, videos: int = 1) -> Run:
     shutil.rmtree(root, ignore_errors=True)
     run = Run.create(root, "AI工具", {"days": 30})
@@ -57,7 +71,7 @@ def make_run(root: Path, *, videos: int = 1) -> Run:
         "stats": {"items": 3},
     }
     run.write_json(f"evidence/{BV}.json", evidence)
-    run.write_text(f"analysis/jobs/{BV}.final.md", "job")
+    run.write_text(f"analysis/jobs/{BV}.final.md", job_text(evidence["items"]))
     (run.path / "analysis" / "out").mkdir(parents=True, exist_ok=True)
     return run
 

@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .analyze import collect, emit_jobs
+from .asr import AsrOptions, AsrUnavailable, MAX_PAGES
 from .discover import (DEFAULT_FILTERS, DiscoverOptions, discover, evaluate_window_probe,
                        probe_window)
 from .fetch import FetchOptions, fetch_run
@@ -18,6 +19,7 @@ from .log import EventLog
 from .report import render_phase0
 from .report_analysis import write_outputs
 from .run import Run
+from .transcribe import TranscribeOptions, prepare_run, transcribe_run
 
 STOPPED_EXIT = 3
 
@@ -80,6 +82,23 @@ def build_parser() -> argparse.ArgumentParser:
     analyze.add_argument("--limit", type=int, default=0, help="只处理前 N 条（0=全部）")
     analyze.add_argument("--verbose", action="store_true", help="输出调试日志")
     analyze.add_argument("--quiet", action="store_true", help="不输出进度")
+
+    transcribe = sub.add_parser("transcribe", help="本地 ASR：继承冻结榜单，补音频与分 P 文稿")
+    transcribe.add_argument("--source-run", default="", help="源运行目录（冻结榜单）")
+    transcribe.add_argument("--run-dir", default="", help="已有运行目录：续跑（不新建、不继承）")
+    transcribe.add_argument("--runs-dir", default="data/runs", help="运行目录根（默认 data/runs）")
+    transcribe.add_argument("--limit", type=int, default=0, help="只处理前 N 条（0=全部）")
+    transcribe.add_argument("--max-pages", type=int, default=1,
+                            help=f"每条最多处理几个分 P（默认 1，上限 {MAX_PAGES}）")
+    transcribe.add_argument("--max-minutes", type=int, default=30, help="单条时长上限（分钟，默认 30）")
+    transcribe.add_argument("--model", default="medium", help="faster-whisper 模型（默认 medium）")
+    transcribe.add_argument("--device", default="auto", help="auto/cuda/cpu（默认 auto）")
+    transcribe.add_argument("--min-chars", type=int, default=200, help="A8 达标字数（默认 200）")
+    transcribe.add_argument("--min-coverage", type=float, default=0.5, help="A8 达标覆盖率（默认 0.5）")
+    transcribe.add_argument("--asr-python", default="", help="ASR 解释器（默认 data/asr-venv）")
+    transcribe.add_argument("--force", action="store_true", help="已有文稿也重新转写")
+    transcribe.add_argument("--drop-audio", action="store_true", help="转写后删除音频文件")
+    _add_client_args(transcribe)
 
     report = sub.add_parser("report", help="聚合已通过校验的分析，输出 Markdown/CSV/JSONL")
     report.add_argument("--run-dir", default="latest", help="运行目录或 latest（默认 latest）")
@@ -340,6 +359,10 @@ def _run_analyze(args: argparse.Namespace) -> int:
         print("")
         print(f"运行目录：{run.path}")
         print(f"任务书 {summary['count']} 份：{run.path / 'analysis/jobs'}")
+        if summary.get("skipped_q13"):
+            print(f"× Q13 拦截 {len(summary['skipped_q13'])} 条（未写出任务书）：")
+            for item in summary["skipped_q13"]:
+                print(f"    {item['bvid']}：{item['reason']}")
         print(f"下一步：让 Agent 读取 .final.md，把结果写到 {run.path / 'analysis/out/<bvid>.json'}，"
               f"然后执行 bili-radar analyze --collect")
         return 0
@@ -349,6 +372,77 @@ def _run_analyze(args: argparse.Namespace) -> int:
     finally:
         run.record_execution(stage, time.time() - started,
                              success=success, accepted=accepted, count=accepted, batch=batch)
+
+
+def _run_transcribe(args: argparse.Namespace) -> int:
+    if not args.run_dir and not args.source_run:
+        print("× 需要 --source-run（新建继承运行）或 --run-dir（续跑）", file=sys.stderr)
+        return 2
+    try:
+        source = None if args.run_dir else Run.resolve(args.source_run, args.runs_dir)
+    except FileNotFoundError as exc:
+        print(f"× {exc}", file=sys.stderr)
+        return 2
+    options = TranscribeOptions(
+        limit=args.limit,
+        force=args.force,
+        keep_audio=not args.drop_audio,
+        asr=AsrOptions(
+            model=args.model,
+            device=args.device,
+            max_minutes=args.max_minutes,
+            pages=max(1, min(MAX_PAGES, args.max_pages)),
+            min_chars=args.min_chars,
+            min_coverage=args.min_coverage,
+            asr_python=args.asr_python,
+        ),
+    )
+    try:
+        run = Run.resolve(args.run_dir, args.runs_dir) if args.run_dir else prepare_run(
+            source, args.runs_dir, options)
+    except (RuntimeError, FileNotFoundError) as exc:
+        print(f"× {exc}", file=sys.stderr)
+        return 2
+    log = EventLog(run.path / "events.jsonl", verbose=args.verbose, quiet=args.quiet)
+    client = _make_client(args, log)
+    started = time.time()
+    success = False
+    summary: dict = {}
+    try:
+        summary = transcribe_run(client, run, options, log)
+        success = int(summary.get("usable") or 0) > 0
+        print("")
+        print(f"运行目录：{run.path}")
+        if source is not None:
+            print(f"继承自：{source.path.name}")
+        print(f"处理 {summary['count']} 条：{summary['status']}；文稿达标 {summary['usable']} 条，"
+              f"合计 {summary['chars_total']} 字，耗时 {summary['elapsed_s']} 秒")
+        failures = [item for item in summary["results"] if item["status"] not in ("ok", "cached")]
+        for item in failures[:10]:
+            print(f"× {item['bvid']}：{item.get('reason') or item.get('error') or '未达标'}"
+                  f"（{item.get('chars', 0)} 字）")
+        print(f"请求 {client.stats['requests']} 次，拦截 {client.stats['blocked']} 次；"
+              f"当日已用 {client.limits.snapshot()['used']}/{client.limits.snapshot()['daily_limit']}")
+        return 0
+    except AsrUnavailable as exc:
+        print(f"× ASR 环境不可用：{exc}", file=sys.stderr)
+        return 2
+    except StopSignal as exc:
+        run.record_stage("transcribe", stopped=exc.reason, elapsed_s=round(time.time() - started, 1))
+        print(f"× 运行已停止：{exc.reason}（{exc}）", file=sys.stderr)
+        print(f"部分产物已保存：{run.path}", file=sys.stderr)
+        return STOPPED_EXIT
+    except BudgetExceeded as exc:
+        log.error("transcribe.budget", str(exc))
+        run.record_stage("transcribe", stopped="budget_exhausted",
+                         elapsed_s=round(time.time() - started, 1))
+        print(f"× {exc}", file=sys.stderr)
+        return 2
+    finally:
+        run.record_execution("transcribe", time.time() - started, success=success,
+                             count=int(summary.get("usable") or 0),
+                             processed=int(summary.get("count") or 0))
+        client.close()
 
 
 def _run_report(args: argparse.Namespace) -> int:
@@ -386,6 +480,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_fetch(args)
     if args.command == "analyze":
         return _run_analyze(args)
+    if args.command == "transcribe":
+        return _run_transcribe(args)
     if args.command == "report":
         return _run_report(args)
     parser.error("未知命令")

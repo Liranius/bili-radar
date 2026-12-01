@@ -258,7 +258,10 @@ class BiliClient:
         *,
         referer: Optional[str] = None,
         cache_ttl: float = 0.0,
+        strict: bool = True,
     ) -> dict:
+        """strict=False 时允许业务码非 0（仍拦 412/429/-352），用于 nav 这类匿名返回 -101 的接口。"""
+
         self.bootstrap()
         url = path if path.startswith("http") else API_ROOT + (path if path.startswith("/") else "/" + path)
         clean = {k: v for k, v in dict(params or {}).items() if v is not None}
@@ -298,6 +301,8 @@ class BiliClient:
                             if cache_ttl:
                                 self.cache.put(url, clean, payload)
                             return payload
+                        if not strict and code not in BLOCKED_CODES:
+                            return payload
                         last_error = ApiError(code, str(payload.get("message", "")))
 
             if last_error is not None and last_error.blocked:
@@ -320,15 +325,20 @@ class BiliClient:
         raise last_error or ApiError("unknown", "请求失败")
 
     def get_bytes(self, path: str, params: Optional[Mapping[str, Any]] = None,
-                  *, referer: Optional[str] = None) -> bytes:
-        """取原始字节（弹幕、封面）。同样经过限速、预算与拦截停止。"""
+                  *, referer: Optional[str] = None, max_attempts: int = 0,
+                  timeout: Optional[float] = None) -> bytes:
+        """取原始字节（弹幕、封面、音频）。同样经过限速、预算与拦截停止。
+
+        `max_attempts` 可为单个 CDN 地址单独降低重试次数（音频有备用地址）。
+        """
 
         self.bootstrap()
+        attempts_allowed = max(1, int(max_attempts or self.max_attempts))
         url = path if path.startswith("http") else API_ROOT + (path if path.startswith("/") else "/" + path)
         clean = {k: v for k, v in dict(params or {}).items() if v is not None}
         last_error: Optional[ApiError] = None
         attempt = 0
-        while attempt < self.max_attempts:
+        while attempt < attempts_allowed:
             attempt += 1
             self._count_request()
             self.limiter.acquire()
@@ -348,7 +358,7 @@ class BiliClient:
 
             if last_error is not None and last_error.blocked:
                 self.stats["blocked"] += 1
-            if last_error is None or not last_error.transient or attempt >= self.max_attempts:
+            if last_error is None or not last_error.transient or attempt >= attempts_allowed:
                 self.stats["errors"] += 1
                 if last_error is not None and last_error.blocked:
                     self.limits.mark_stopped("blocked")

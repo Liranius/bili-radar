@@ -1,8 +1,8 @@
 # bili-radar
 
-B站热门视频爆点分析工具。当前处于 **Phase 0**：匿名跑通「关键词 × 时间窗 × Top N」的发现链路，验证排序、覆盖度与时间窗参数。
+B站热门视频爆点分析工具。Phase 0/1/2 已签收（发现 → 采集 → 分析 → 报告），当前进入 **v0.1 文稿能力**：本地 ASR 生成带分 P 与时间戳的文稿，让爆点结论能回查到原句。
 
-设计文档见 [docs/DESIGN-v0.md](docs/DESIGN-v0.md)，验收用例见 [docs/ACCEPTANCE-v0.md](docs/ACCEPTANCE-v0.md)。
+设计文档见 [docs/DESIGN-v0.md](docs/DESIGN-v0.md)，验收用例见 [docs/ACCEPTANCE-v0.md](docs/ACCEPTANCE-v0.md)，阶段记录见 `docs/PHASE*-ACCEPTANCE.md`。
 
 ## 快速开始
 
@@ -10,6 +10,10 @@ B站热门视频爆点分析工具。当前处于 **Phase 0**：匿名跑通「�
 python -m pip install -e .
 python -m bili_radar phase0 --keyword "AI工具" --days 30 --limit 10
 python -m bili_radar fetch --run-dir latest --limit 10
+
+# v0.1：继承已有榜单，补音频与文稿（需要本地 ASR 环境，见下）
+python -m bili_radar transcribe --source-run latest --limit 10
+
 python -m bili_radar analyze --run-dir latest --emit-jobs
 # 让 Agent 读取 analysis/jobs/<bvid>.final.md，把结果写到 analysis/out/<bvid>.json
 python -m bili_radar analyze --run-dir latest --collect
@@ -23,9 +27,10 @@ python -m bili_radar report --run-dir latest
 - `phase0-report.md`：Phase 0 报告
 - `report.md`：跨视频分析报告
 - `summary.csv` / `analysis.jsonl`：分析结果导出
-- `acceptance.csv`：逐条验收表（九项元数据、评论/弹幕状态、schema 校验）
+- `acceptance.csv`：逐条验收表（九项元数据、评论/弹幕/文稿状态、schema 校验）
 - `enrich/<bvid>.json`：详情、评论、弹幕统计、封面路径
-- `transcripts/<bvid>.json`：v0 为 `source=none` 的占位
+- `audio/<bvid>-p<N>.m4a`：本地音频（只留本机）
+- `transcripts/<bvid>.json`：v0.1 为本地 ASR 的分 P 文稿；失败时为 `metadata_only` 并注明原因
 - `covers/<bvid>.jpg`
 - `evidence/<bvid>.json`：E-ID → 已发送片段 / 本地原文 / 脱敏映射
 - `analysis/jobs/<bvid>.final.md`：最终发送给模型的业务输入
@@ -33,10 +38,24 @@ python -m bili_radar report --run-dir latest
 - `rejected/<bvid>.json`：校验失败的原样输出与原因
 - `events.jsonl`：请求级事件
 
-Phase 0 的实际结果见 [docs/PHASE0-RESULT.md](docs/PHASE0-RESULT.md)。
+Phase 0 的实际结果见 [docs/PHASE0-RESULT.md](docs/PHASE0-RESULT.md)；v0.1 的范围与环境见 [docs/PHASE-V01-PLAN.md](docs/PHASE-V01-PLAN.md)。
+
+## 本地 ASR 环境（v0.1）
+
+`transcribe` 依赖独立 venv，主 CLI 本身不需要 torch/ctranslate2：
+
+```bash
+python -m venv data/asr-venv --system-site-packages
+data/asr-venv/Scripts/python.exe -m pip install faster-whisper nvidia-cublas-cu12 nvidia-cuda-runtime-cu12
+```
+
+- 默认 `medium` + CUDA `int8_float16`，CUDA 不可用时自动退 CPU `int8`；
+- 单条上限 30 分钟，分 P 默认只处理 P1（最多 3 P）；
+- 模型缓存在 `data/hf-cache`，音频与文稿均不提交仓库。
 
 ## 边界
 
 - 只读、低频、不规避风控；默认 1.8–3 秒/请求、日预算 300 次。
-- v0 不登录、不做 ASR：只使用匿名可用的元数据、评论与弹幕。
-- 仅本地个人研究，不公开分发完整素材。参见设计文档 §2.4、§4.5。
+- v0 不登录、不做 ASR：只使用匿名可用的元数据、评论与弹幕；v0.1 用**本地** ASR 补文稿，音频不出机。
+- 发给模型的只有句子级短片段（≤120 字/条、≤8 条/视频、≤40 条/次、≤4000 字），完整素材与用户标识留本地。
+- 仅本地个人研究，不公开分发完整素材。参见设计文档 §2.4、§4.5、附录 C。

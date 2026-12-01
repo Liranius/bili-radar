@@ -9,9 +9,12 @@ from __future__ import annotations
 import re
 from typing import Any, Optional
 
+from .asr import has_transcript, valid_segments
 from .run import Run
 
 SENTENCE_RE = re.compile(r"[。！？；\n]+")
+TRANSCRIPT_MAX_ITEMS = 6
+HOOK_WINDOW_S = 60.0
 MENTION_RE = re.compile(r"@[\w\u4e00-\u9fa5\-]{1,24}")
 URL_RE = re.compile(r"https?://[^\s，。！？；]+")
 MAX_EXCERPT = 120
@@ -125,6 +128,23 @@ def select_excerpts(text: str, keyword: str, *, max_len: int = MAX_EXCERPT) -> t
     return selected, False
 
 
+CORE_WINDOW = 40
+
+
+def core_window(text: str, keyword: str, *, size: int = CORE_WINDOW) -> str:
+    """围绕首个关键词命中截一个 ≤size 字的窗口；没有命中就取开头。"""
+
+    text = str(text or "").strip()
+    if not text:
+        return ""
+    position = text.find(str(keyword or "")) if keyword else -1
+    if position < 0:
+        return text[:size]
+    lead = max(0, (size - len(str(keyword))) // 2)
+    start = max(0, min(len(text) - size, position - lead))
+    return text[start:start + size]
+
+
 def _add_item(items: list[dict], source: str, text: str, span: tuple[int, int], **extra: Any) -> None:
     sent_text, redactions = redact_text(text)
     items.append({
@@ -135,6 +155,113 @@ def _add_item(items: list[dict], source: str, text: str, span: tuple[int, int], 
         "redactions": redactions,
         **extra,
     })
+
+
+def select_transcript_segments(transcript: dict, keyword: str, limit: int) -> list[dict]:
+    """挑要发送的文稿片段：关键词命中 → 开场钩子窗口 → 均匀补齐。
+
+    只用片段，不发送完整文稿；上限由调用方（每视频 ≤8 条、整次 ≤40 条）控制。
+    """
+
+    segments = [segment for segment in transcript.get("segments") or []
+                if str(segment.get("text") or "").strip()]
+    if not segments or limit <= 0:
+        return []
+    chosen: list[dict] = []
+    seen: set[tuple] = set()
+
+    def take(segment: dict) -> None:
+        key = (int(segment.get("page") or 1), round(float(segment.get("start") or 0), 1))
+        if key in seen or len(chosen) >= limit:
+            return
+        seen.add(key)
+        chosen.append(segment)
+
+    needle = normalize_text(keyword)
+    if needle:
+        for segment in segments:
+            if needle in normalize_text(segment["text"]):
+                take(segment)
+    for segment in segments:
+        if float(segment.get("start") or 0) <= HOOK_WINDOW_S:
+            take(segment)
+    step = max(1, len(segments) // max(1, limit))
+    for segment in segments[::step]:
+        take(segment)
+    chosen.sort(key=lambda item: (int(item.get("page") or 1), float(item.get("start") or 0)))
+    return chosen
+
+
+def transcript_text(transcript: dict) -> tuple[str, list[dict]]:
+    segments = valid_segments(transcript)
+    return "".join(segment["text"] for segment in segments), segments
+
+
+def missing_transcript_chars(text: str, transcript: dict) -> set[str]:
+    """任务书里缺了原稿的哪些非空白字符。
+
+    只要缺一个字符，就能证明全文不可能逐字拼回（充分条件）；返回空集表示
+    “无法证明不能还原”，按可还原处理。
+    """
+
+    full, _ = transcript_text(transcript)
+    required = {char for char in full if not char.isspace()}
+    visible = {char for char in (text or "") if not char.isspace()}
+    return required - visible
+
+
+def reconstructs_transcript(text: str, transcript: dict) -> bool:
+    """保守判定：只有原稿的每个非空白字符都在任务书里出现过，才认为可能还原。"""
+
+    full, _ = transcript_text(transcript)
+    if not {char for char in full if not char.isspace()}:
+        return False
+    return not missing_transcript_chars(text, transcript)
+
+
+def enforce_reconstruction_limit(items: list[dict], transcript: dict, keyword: str) -> int:
+    """所有来源的片段合并后若无法排除还原，撤掉文稿摘录、只留一个 ≤40 字窗口。
+
+    返回 1 表示整条跳过（短片连窗口都不再发送），0 表示未触发或已缩减。
+    """
+
+    full, segments = transcript_text(transcript)
+    if not segments or not full:
+        return 0
+    joined = "\n".join(str(item.get("sent_text") or "") for item in items)
+    if not reconstructs_transcript(joined, transcript):
+        return 0
+    if not any(item.get("source") == "transcript" for item in items):
+        return 0
+    items[:] = [item for item in items if item.get("source") != "transcript"]
+    if len(full) <= CORE_WINDOW:
+        return 1
+    segment = segments[0]
+    window = core_window(segment["text"], keyword)
+    _add_item(items, "transcript", window, (0, len(window)),
+              page=segment["page"], start_s=segment["start"], end_s=segment["end"])
+    return 0
+
+
+def reduce_for_sent_text(items: list[dict], transcript: dict, keyword: str, *,
+                         allow_window: bool = True) -> bool:
+    """最终任务书仍无法排除还原时，撤掉全部文稿摘录（可选保留一个窗口）。
+
+    标题/标签补齐的情况由调用方在缩减元数据后再次调用。返回是否发生了变更。
+    """
+
+    full, segments = transcript_text(transcript)
+    if not segments or not full:
+        return False
+    if not any(item.get("source") == "transcript" for item in items):
+        return False
+    items[:] = [item for item in items if item.get("source") != "transcript"]
+    if allow_window and len(full) > CORE_WINDOW:
+        segment = segments[0]
+        window = core_window(segment["text"], keyword)
+        _add_item(items, "transcript", window, (0, len(window)),
+                  page=segment["page"], start_s=segment["start"], end_s=segment["end"])
+    return True
 
 
 def build_evidence(run: Run, video: dict, *, keyword: Optional[str] = None,
@@ -162,6 +289,20 @@ def build_evidence(run: Run, video: dict, *, keyword: Optional[str] = None,
     if title:
         add("title", title, (0, len(title)))
 
+    transcript = run.read_json(f"transcripts/{bvid}.json", {}) or {}
+    if has_transcript(transcript):
+        limit = min(TRANSCRIPT_MAX_ITEMS, max(0, max_items - len(items)))
+        for segment in select_transcript_segments(transcript, keyword, limit):
+            text = str(segment.get("text") or "").strip()
+            if not text:
+                continue
+            if len(text) > MAX_EXCERPT:
+                text = text[:MAX_EXCERPT]
+            add("transcript", text, (0, len(text)),
+                page=int(segment.get("page") or 1),
+                start_s=round(float(segment.get("start") or 0), 2),
+                end_s=round(float(segment.get("end") or 0), 2))
+
     description = str(video.get("description") or "")
     if description and keyword:
         excerpt_spans, was_skipped = select_excerpts(description, keyword)
@@ -187,6 +328,9 @@ def build_evidence(run: Run, video: dict, *, keyword: Optional[str] = None,
             if text:
                 add("danmaku", text, (0, len(text)), time_s=round(time_s, 1), page=1)
 
+    # 跨来源合并后再查一次：文稿摘录 + 弹幕/评论逐字引用可能一起还原全文
+    skipped += enforce_reconstruction_limit(items, transcript, keyword)
+
     for index, item in enumerate(items):
         item["id"] = f"E{index}"
 
@@ -205,6 +349,24 @@ def build_evidence(run: Run, video: dict, *, keyword: Optional[str] = None,
             "chars": sum(len(item["sent_text"]) for item in items),
         },
     }
+
+
+def renumber_items(items: list[dict]) -> None:
+    for index, item in enumerate(items):
+        item["id"] = f"E{index}"
+
+
+def refresh_stats(evidence: dict) -> None:
+    items = evidence.get("items") or []
+    sources: dict[str, int] = {}
+    for item in items:
+        sources[item["source"]] = sources.get(item["source"], 0) + 1
+    stats = evidence.setdefault("stats", {})
+    stats.update({
+        "items": len(items),
+        "sources": sources,
+        "chars": sum(len(str(item.get("sent_text") or "")) for item in items),
+    })
 
 
 def save_evidence(run: Run, evidence: dict) -> None:

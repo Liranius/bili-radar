@@ -14,6 +14,7 @@ from typing import Any
 
 from . import schema as schema_lib
 from .analyze import load_schema
+from .asr import MIN_CHARS, MIN_COVERAGE, effective_metrics, transcript_state
 from .evidence import redact_text
 from .fetch import top_tokens
 from .run import Run
@@ -21,6 +22,8 @@ from .run import Run
 SCORE_KEYS = ("hook", "structure", "evidence", "emotion")
 A7_FORBIDDEN = ("前 3 秒", "前3秒", "留人", "上涨", "增长",
                 "多数观众", "大多数观众", "证明了", "导致爆火", "剧情反转", "反转", "剧情")
+# 有文稿且有锚点时，“剧情/反转”属于对内容的观察；仍禁止因果与“多数观众”类表述
+A7_CONTENT_TERMS = ("剧情反转", "反转", "剧情")
 QUANTITY_RE = re.compile(r"\d+|[一二三四五六七八九十]+(?:步|个|招|种|条|件)")
 CLAIM_ISSUE_RE = re.compile(r"^\$\.highlights\[\d+\]$")
 
@@ -212,6 +215,10 @@ def lint_analysis_narratives(analyses: list[dict]) -> list[dict]:
         for claim in verified:
             why = str(claim.get("why") or "")
             hits = [phrase for phrase in A7_FORBIDDEN if phrase in why]
+            if claim.get("evidence_source") == "transcript" and claim.get("time_anchor"):
+                # 有锚点的文稿结论可以描述内容本身（例如“这里出现了反转”），
+                # 但仍不得写因果、趋势或“多数观众”。
+                hits = [phrase for phrase in hits if phrase not in A7_CONTENT_TERMS]
             if claim.get("evidence_source") == "danmaku":
                 for term in ("剧情反转", "反转", "剧情", "讲了"):
                     if term in why:
@@ -307,8 +314,29 @@ def _load(run: Run) -> dict:
     if (run.path / "insufficient").exists():
         for path in sorted((run.path / "insufficient").glob("*.json")):
             insufficient.append(path)
-    jobs = sorted((run.path / "analysis" / "jobs").glob("*.final.md")) \
-        if (run.path / "analysis" / "jobs").exists() else []
+    jobs_dir = run.path / "analysis" / "jobs"
+    jobs = sorted(jobs_dir.glob("*.final.md")) if jobs_dir.exists() else []
+    # 本轮统计与导出只认本轮任务书覆盖的分析；任务书目录存在但为空，就是“本轮 0 份”
+    current_bvids = {path.name[:-len(".final.md")] for path in jobs}
+    manifest = run.read_json("manifest.json", {}) or {}
+    collect_stage = (manifest.get("stages") or {}).get("analyze_collect") or {}
+    latest_batch = str((run.last_execution("analyze_jobs") or {}).get("batch") or "")
+    collect_batch = str(collect_stage.get("jobs_batch") or "")
+    # 换稿后重新出任务书、还没跑本批收集：旧分析一律不导出、不计入
+    if jobs_dir.exists() and collect_stage and latest_batch != collect_batch:
+        analyses = []
+    if jobs_dir.exists():
+        analyses = [analysis for analysis in analyses
+                    if str(analysis.get("bvid") or "") in current_bvids]
+        # 拒收/素材不足/引文失败同样按本轮任务书过滤；空批次一律清零，
+        # 不在冻结榜单内的 BV 拒收记录属于本轮 collect 的即时结果，保留
+        if current_bvids:
+            rejected = [path for path in rejected
+                        if path.stem in current_bvids or path.stem not in by_bvid]
+            insufficient = [path for path in insufficient
+                            if path.stem in current_bvids or path.stem not in by_bvid]
+        else:
+            rejected, insufficient = [], []
     evidence = {bvid: run.read_json(f"evidence/{bvid}.json", {}) or {} for bvid in by_bvid}
     return {
         "payload": payload,
@@ -330,6 +358,11 @@ def build_stats(run: Run) -> dict:
     evidence = loaded["evidence"]
     payload = loaded["payload"]
 
+    manifest = run.read_json("manifest.json", {}) or {}
+    asr_fingerprint = (manifest.get("params") or {}).get("asr_fingerprint") or {}
+    min_chars = int(asr_fingerprint.get("min_chars") or MIN_CHARS)
+    min_coverage = float(asr_fingerprint.get("min_coverage") or MIN_COVERAGE)
+
     rows: list[dict] = []
     audit_rows: list[dict] = []
     claim_types: Counter = Counter()
@@ -339,6 +372,9 @@ def build_stats(run: Run) -> dict:
     appendix: list[dict] = []
     hypotheses: list[dict] = []
     a4 = 0
+    a8 = 0
+    transcript_chars = 0
+    transcript_reasons: Counter = Counter()
     title_n = 0
     a1 = 0
     a2 = 0
@@ -357,6 +393,8 @@ def build_stats(run: Run) -> dict:
     for analysis in analyses:
         bvid = str(analysis["bvid"])
         video = by_bvid.get(bvid, {})
+        transcript = run.read_json(f"transcripts/{bvid}.json", {}) or {}
+        metrics = effective_metrics(transcript)
         items = {item["id"]: item for item in evidence.get(bvid, {}).get("items") or []}
         verified = [claim for claim in analysis.get("highlights") or []
                     if claim.get("verification") == "verified"]
@@ -367,6 +405,20 @@ def build_stats(run: Run) -> dict:
             title_n += 1
         if non_title:
             a4 += 1
+        hook = analysis.get("hook")
+        if isinstance(hook, dict) and hook.get("verification") == "verified":
+            hook_anchor = hook.get("time_anchor") or {}
+            appendix.append({
+                "bvid": bvid,
+                "evidence_id": hook.get("evidence_id", ""),
+                "claim_type": "hook",
+                "evidence_source": hook.get("evidence_source"),
+                "time": (f'P{hook_anchor.get("page")} {hook_anchor.get("start_s")}–'
+                         f'{hook_anchor.get("end_s")}s' if hook_anchor else ""),
+                "quote": _display_quote(hook, items.get(str(hook.get("evidence_id")))),
+                "match": hook.get("match", ""),
+                "why": hook.get("why", ""),
+            })
         for claim in verified:
             claim_types[str(claim.get("claim_type"))] += 1
             sources[str(claim.get("evidence_source"))] += 1
@@ -422,7 +474,13 @@ def build_stats(run: Run) -> dict:
             "claims": len(verified),
             "title_claims": title_claims,
             "non_title_claims": non_title,
-            "transcript_source": (analysis.get("transcript") or {}).get("source", "none"),
+            # 榜单、总览、CSV 统一取当前文稿的复算值，不用分析文件里的历史快照
+            "transcript_source": transcript.get("source", "none"),
+            "transcript_state": transcript_state(transcript, min_chars=min_chars,
+                                                 min_coverage=min_coverage),
+            "transcript_chars": metrics["chars"],
+            "transcript_coverage": metrics["coverage"],
+            "review_flags": list(analysis.get("review_flags") or []),
             **{key: (analysis.get("scores") or {}).get(key) for key in SCORE_KEYS},
         })
 
@@ -436,6 +494,22 @@ def build_stats(run: Run) -> dict:
     rejected_count = len(loaded["rejected"])
     insufficient_count = len(loaded["insufficient"])
     accepted = len(analyses)
+    # 有本轮的收集记录时，以收集记录为准（历史拒收文件保留，但不再计入）
+    collect_stage = (run.read_json("manifest.json", {}) or {}).get("stages", {}).get("analyze_collect") or {}
+    has_batch = bool(loaded["jobs"])
+    latest_batch = str((run.last_execution("analyze_jobs") or {}).get("batch") or "")
+    stage_batch = str(collect_stage.get("jobs_batch") or "")
+    # 只有“收集记录属于最新任务书批次”时才采用它；否则视为本批尚未收集
+    use_collect = (bool(collect_stage) and has_batch and "rejected" in collect_stage
+                   and stage_batch == latest_batch)
+    stale_batch = bool(collect_stage) and has_batch and not use_collect
+    if use_collect:
+        rejected_count = int(collect_stage.get("rejected") or 0)
+        insufficient_count = int(collect_stage.get("insufficient") or 0)
+    elif stale_batch:
+        # 任务书已换新批次但尚未收集：上一批的拒收/不足/失败计数不适用
+        rejected_count = 0
+        insufficient_count = 0
     pending = max(0, attempted - accepted - rejected_count - insufficient_count)
     unattempted = max(0, len(videos) - attempted)
     failing_quotes = 0
@@ -448,6 +522,10 @@ def build_stats(run: Run) -> dict:
                                   if CLAIM_ISSUE_RE.match(str(issue.get("path") or "")))
     failed_claims = sum(int((analysis.get("provenance") or {}).get("failed_claims") or 0)
                         for analysis in analyses) + failing_quotes
+    if use_collect and "failed_claims" in collect_stage:
+        failed_claims = int(collect_stage.get("failed_claims") or 0)
+    elif stale_batch:
+        failed_claims = 0
 
     for video in videos:
         bvid = str(video.get("bvid") or "")
@@ -481,6 +559,14 @@ def build_stats(run: Run) -> dict:
         if analysis is not None:
             schema_valid = not schema_lib.validate(analysis, schema)
             a3_valid += 1 if schema_valid else 0
+        transcript = run.read_json(f"transcripts/{bvid}.json", {}) or {}
+        # 条数、字数、覆盖率统一取自同一次“按有效文段”的复算
+        metrics = effective_metrics(transcript)
+        t_state = transcript_state(transcript, min_chars=min_chars, min_coverage=min_coverage)
+        a8 += 1 if t_state == "ok" else 0
+        transcript_chars += metrics["chars"]
+        if t_state != "ok":
+            transcript_reasons[str(transcript.get("reason") or t_state)] += 1
         pagination = enrich.get("comment_pagination") or {}
         audit_rows.append({
             "bvid": bvid,
@@ -497,7 +583,11 @@ def build_stats(run: Run) -> dict:
             "comment_sub_failed": pagination.get("failed_requests", ""),
             "danmaku_total": danmaku_total,
             "danmaku_status": source_status.get("danmaku") or missing_status,
-            "transcript_source": (run.read_json(f"transcripts/{bvid}.json", {}) or {}).get("source", "未采集"),
+            "transcript_source": transcript.get("source", "未采集"),
+            "transcript_state": t_state,
+            "transcript_chars": metrics["chars"],
+            "transcript_coverage": metrics["coverage"],
+            "review_flags": ";".join((analysis or {}).get("review_flags") or []) if analysis else "",
             "analysis": analysis is not None,
             "schema_valid": schema_valid,
             "a2_signal": signal_ok,
@@ -534,6 +624,9 @@ def build_stats(run: Run) -> dict:
             "a3_valid": a3_valid,
             "a3_total": accepted,
             "a4": a4,
+            "a8": a8,
+            "transcript_chars": transcript_chars,
+            "transcript_reasons": dict(transcript_reasons),
             "title_claims_videos": title_n,
             "claims": claims_total,
         },
@@ -589,6 +682,13 @@ def render_markdown(stats: dict) -> str:
                  f"A2 增强信号：**{a2_text}**；"
                  f"A3 结构校验：**{counts['a3_valid']}/{counts['a3_total']}**；"
                  f"A4 非标题证据：**{counts['a4']}/{counts['videos']}**。")
+    if counts["videos"] == 0:
+        a8_text = "无样本，无法判定"
+    else:
+        a8_needed = (counts["videos"] * 7 + 9) // 10
+        a8_status = "达标" if counts["a8"] >= a8_needed else "未达标"
+        a8_text = f"{counts['a8']}/{counts['videos']}（{a8_status}，目标 ≥{a8_needed}/{counts['videos']}）"
+    lines.append(f"- A8 文稿覆盖：**{a8_text}**；有文稿字符合计 **{counts.get('transcript_chars', 0)}**。")
     lines.append(f"- 标题统计：**{counts['title_claims_videos']}** 份（标题类结论不满足 A4）。")
     means_text = "、".join(
         f"{key} {item['mean'] if item['mean'] is not None else '—'}（n={item['n']}）"
@@ -599,13 +699,16 @@ def render_markdown(stats: dict) -> str:
 
     lines.append("## 2. 榜单")
     lines.append("")
-    lines.append("| # | 播放 | 点赞率 | 结论 | 标题/非标题 | 证据等级 | 标题 |")
-    lines.append("| ---: | ---: | ---: | ---: | --- | --- | --- |")
+    lines.append("| # | 播放 | 点赞率 | 结论 | 标题/非标题 | 证据等级 | 文稿 | 标题 |")
+    lines.append("| ---: | ---: | ---: | ---: | --- | --- | --- | --- |")
     for row in stats["rows"]:
         minutes, seconds = divmod(row["duration_s"], 60)
+        transcript_text = (f"{row['transcript_chars']} 字 / {row['transcript_coverage']:.0%}"
+                           if row.get("transcript_chars") else "—")
         lines.append(
             f"| {row['rank']} | {_num(row['play'])} | {row['like_rate']:.2%} | {row['claims']} | "
-            f"{row['title_claims']}/{row['non_title_claims']} | {row['evidence_level']} | {row['title']} |"
+            f"{row['title_claims']}/{row['non_title_claims']} | {row['evidence_level']} | "
+            f"{transcript_text} | {row['title']} |"
         )
     lines.append("")
 
@@ -647,8 +750,13 @@ def render_markdown(stats: dict) -> str:
         lines.append("")
         lines.append(f"- {row['bvid']} · {row['pubdate']} · {row['duration_s']} 秒 · "
                      f"{_num(row['play'])} 播放 · {_num(row['like'])} 点赞 · 证据等级 `{row['evidence_level']}`")
-        lines.append(f"- 评分：hook={row['hook']}、structure={row['structure']}、"
-                     f"evidence={row['evidence']}、emotion={row['emotion']}")
+        scores_text = "、".join(
+            f"{key}={row[key] if row[key] is not None else '—'}" for key in SCORE_KEYS)
+        lines.append(f"- 评分：{scores_text}")
+        if "title_topic_mismatch" in (row.get("review_flags") or []):
+            lines.append("- ⚠ 标题与口播主题不一致：该条只保留标题结论与可回查短句，口播内容不计入题材归纳。")
+        if "manual_review" in (row.get("review_flags") or []):
+            lines.append("- ⚠ 标记为需要人工复核。")
         lines.append("")
 
     lines.append("## 5. 证据附录")
@@ -669,7 +777,11 @@ def render_markdown(stats: dict) -> str:
                  f"整份拒绝 {counts['rejected']}；素材不足 {counts['insufficient']}；"
                  f"单条引文失败 {counts['failed_claims']}。")
     lines.append(f"- A1 {counts['a1']}/{counts['videos']}；A2 {counts['a2']}/{counts['videos']}；"
-                 f"A3 {counts['a3_valid']}/{counts['a3_total']}；A4 {counts['a4']}/{counts['videos']}。")
+                 f"A3 {counts['a3_valid']}/{counts['a3_total']}；A4 {counts['a4']}/{counts['videos']}；"
+                 f"A8 {counts.get('a8', 0)}/{counts['videos']}。")
+    reasons = counts.get("transcript_reasons") or {}
+    if reasons:
+        lines.append("- 文稿未达标原因：" + "、".join(f"{reason} {count}" for reason, count in reasons.items()) + "。")
     a6 = stats.get("a6") or {}
     if a6.get("status") == "undetermined":
         lines.append(f"- A6 运行：无法判定（{a6.get('reason')}）。")
@@ -689,7 +801,16 @@ def render_markdown(stats: dict) -> str:
     lines.append("## 7. 方法与局限")
     lines.append("")
     lines.append("- 只汇总通过结构校验与证据校验的结论；被拒结论不进入统计。")
-    lines.append("- 本阶段未采集字幕：`hook`/`structure` 恒为空，相关评分为 null。")
+    flagged = [row["bvid"] for row in stats["rows"]
+               if "title_topic_mismatch" in (row.get("review_flags") or [])]
+    if flagged:
+        lines.append(f"- 标题与口播主题不一致、未纳入题材归纳的样本：{'、'.join(flagged)}。")
+    if counts.get("transcript_chars"):
+        lines.append("- 文稿来自本地 ASR（faster-whisper），可能有错字；引文一律以本地稿件为准，"
+                     "进入统计的引文均已按分 P 与时间锚点回查。")
+        lines.append("- 只向模型发送 ≤8 条短片段，完整文稿留在本地；模型不得声称看过完整文稿。")
+    else:
+        lines.append("- 本阶段未采集字幕：`hook`/`structure` 恒为空，相关评分为 null。")
     lines.append("- 标题统计与非标题证据分开计数：标题类结论不能满足 A4。")
     lines.append("- 榜单是本次运行冻结的快照；平台结果集可能被截断。")
     lines.append("- 传播动因（`virality`）是假设，不计入已验证统计。")
@@ -728,12 +849,13 @@ def write_outputs(run: Run, *, formats: set[str] | None = None) -> dict:
         path = run.path / "summary.csv"
         columns = ["rank", "bvid", "title", "pubdate", "duration_s", "play", "like",
                    "like_rate", "evidence_level", "claims", "title_claims", "non_title_claims",
-                   "transcript_source", *SCORE_KEYS]
+                   "transcript_source", "transcript_state", "transcript_chars",
+                   "transcript_coverage", "review_flags", *SCORE_KEYS]
         with path.open("w", encoding="utf-8-sig", newline="") as fh:
             writer = csv.DictWriter(fh, fieldnames=columns, extrasaction="ignore")
             writer.writeheader()
             for row in stats["rows"]:
-                writer.writerow(row)
+                writer.writerow({**row, "review_flags": ";".join(row.get("review_flags") or [])})
         outputs["csv"] = str(path)
 
         acceptance = run.path / "acceptance.csv"
@@ -742,7 +864,9 @@ def write_outputs(run: Run, *, formats: set[str] | None = None) -> dict:
                          "comments", "comments_status", "comment_sub_status",
                          "comment_sub_reason", "comment_sub_pages", "comment_sub_failed",
                          "danmaku_total", "danmaku_status",
-                         "transcript_source", "analysis", "schema_valid", "a2_signal"]
+                         "transcript_source", "transcript_state", "transcript_chars",
+                         "transcript_coverage", "review_flags", "analysis", "schema_valid",
+                         "a2_signal"]
         with acceptance.open("w", encoding="utf-8-sig", newline="") as fh:
             writer = csv.DictWriter(fh, fieldnames=audit_columns, extrasaction="ignore")
             writer.writeheader()

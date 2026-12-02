@@ -157,9 +157,12 @@ def _add_item(items: list[dict], source: str, text: str, span: tuple[int, int], 
     })
 
 
-def select_transcript_segments(transcript: dict, keyword: str, limit: int) -> list[dict]:
-    """挑要发送的文稿片段：关键词命中 → 开场钩子窗口 → 均匀补齐。
+def select_transcript_segments(transcript: dict, keyword: str, limit: int,
+                               *, strategy: str = "default") -> list[dict]:
+    """挑要发送的文稿片段。
 
+    default：关键词命中 → 开场钩子窗口 → 均匀补齐。
+    coverage：按视频时间轴取开头 / 中段 / 结尾，其余预算再均匀补齐。
     只用片段，不发送完整文稿；上限由调用方（每视频 ≤8 条、整次 ≤40 条）控制。
     """
 
@@ -176,6 +179,45 @@ def select_transcript_segments(transcript: dict, keyword: str, limit: int) -> li
             return
         seen.add(key)
         chosen.append(segment)
+
+    if strategy == "coverage":
+        # 多 P：先按各分 P 的最大结束时间累加成全局时间轴，再映射回分 P 与局部时间
+        declared = {int(page.get("page") or 1): float(page.get("duration_s") or 0)
+                    for page in transcript.get("pages") or []}
+        # 偏移要覆盖所有已声明分 P：整段无文稿的 P 也要占时间，但不会被选中
+        pages = sorted(set(declared) | {int(segment.get("page") or 1) for segment in segments})
+        page_duration: dict[int, float] = {}
+        for page in pages:
+            duration = declared.get(page) or 0.0
+            if duration <= 0:
+                # 没有分 P 时长时回退到该 P 文稿末段
+                duration = max(
+                    (float(segment.get("end") or 0) for segment in segments
+                     if int(segment.get("page") or 1) == page), default=0.0)
+            page_duration[page] = duration
+        offset: dict[int, float] = {}
+        cursor = 0.0
+        for page in pages:
+            offset[page] = cursor
+            cursor += page_duration[page]
+        duration = cursor or 1.0
+
+        def global_mid(segment: dict) -> float:
+            page = int(segment.get("page") or 1)
+            return offset[page] + (float(segment.get("start") or 0)
+                                   + float(segment.get("end") or 0)) / 2
+
+        for fraction in (0.05, 0.5, 0.9):
+            target = duration * fraction
+            nearest = min(segments, key=lambda item: (
+                abs(global_mid(item) - target),
+                -float(item.get("start") or 0)))
+            take(nearest)
+        step = max(1, len(segments) // max(1, limit))
+        for segment in segments[::step]:
+            take(segment)
+        chosen.sort(key=lambda item: (int(item.get("page") or 1), float(item.get("start") or 0)))
+        return chosen
 
     needle = normalize_text(keyword)
     if needle:
@@ -265,7 +307,8 @@ def reduce_for_sent_text(items: list[dict], transcript: dict, keyword: str, *,
 
 
 def build_evidence(run: Run, video: dict, *, keyword: Optional[str] = None,
-                   max_items: int = MAX_ITEMS, max_chars: int = MAX_RUN_CHARS) -> dict:
+                   max_items: int = MAX_ITEMS, max_chars: int = MAX_RUN_CHARS,
+                   strategy: str = "default") -> dict:
     bvid = str(video.get("bvid") or "")
     payload = run.read_json("videos.json", {}) or {}
     keyword = keyword if keyword is not None else str((payload.get("query") or {}).get("keyword") or "")
@@ -292,7 +335,7 @@ def build_evidence(run: Run, video: dict, *, keyword: Optional[str] = None,
     transcript = run.read_json(f"transcripts/{bvid}.json", {}) or {}
     if has_transcript(transcript):
         limit = min(TRANSCRIPT_MAX_ITEMS, max(0, max_items - len(items)))
-        for segment in select_transcript_segments(transcript, keyword, limit):
+        for segment in select_transcript_segments(transcript, keyword, limit, strategy=strategy):
             text = str(segment.get("text") or "").strip()
             if not text:
                 continue
@@ -371,3 +414,4 @@ def refresh_stats(evidence: dict) -> None:
 
 def save_evidence(run: Run, evidence: dict) -> None:
     run.write_json(f"evidence/{evidence['bvid']}.json", evidence)
+

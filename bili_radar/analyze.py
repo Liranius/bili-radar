@@ -525,7 +525,8 @@ def reduce_job_metadata(video: dict, transcript: dict) -> bool:
     return changed
 
 
-def emit_jobs(run: Run, *, limit: int = 0, log: Optional[EventLog] = None) -> dict:
+def emit_jobs(run: Run, *, limit: int = 0, log: Optional[EventLog] = None,
+              strategy: str = "default") -> dict:
     log = log or EventLog()
     payload = run.read_json("videos.json", {}) or {}
     videos = list(payload.get("videos") or [])
@@ -546,7 +547,8 @@ def emit_jobs(run: Run, *, limit: int = 0, log: Optional[EventLog] = None) -> di
         bvid = str(video.get("bvid") or "")
         transcript = run.read_json(f"transcripts/{bvid}.json", {}) or {"source": "none", "chars": 0, "coverage": 0.0}
         allowance = min(per_video, max(0, remaining_items))
-        evidence = build_evidence(run, video, max_items=allowance, max_chars=remaining_chars)
+        evidence = build_evidence(run, video, max_items=allowance, max_chars=remaining_chars,
+                                  strategy=strategy)
         sent_video = copy.deepcopy(video)
         job = build_job(run, sent_video, evidence, transcript, schema_text)
         # 标题、标签与各来源摘录全部组装后再查：最终拟发送内容不能拼回全文。
@@ -764,5 +766,6 @@ def collect(run: Run, *, log: Optional[EventLog] = None) -> dict:
                "accepted_bvids": accepted, "rejected_items": rejected}
     run.record_stage("analyze_collect", accepted=len(accepted), rejected=len(rejected),
                      insufficient=len(insufficient), failed_claims=failed_claims,
-                     skipped_old_outputs=skipped_old, jobs_batch=jobs_batch)
+                     skipped_old_outputs=skipped_old, jobs_batch=jobs_batch,
+                     accepted_bvids=accepted)
     return summary

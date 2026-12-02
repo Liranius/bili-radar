@@ -113,6 +113,7 @@ class Run:
         record = manifest.setdefault("stages", {}).setdefault(stage, {})
         record.update(fields)
         record["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        record["updated_ts"] = time.time()
         self.write_json("manifest.json", manifest)
 
     def record_execution(self, stage: str, duration_s: float, *,

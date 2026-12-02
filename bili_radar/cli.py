@@ -80,6 +80,8 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--emit-jobs", action="store_true", help="生成任务书（默认）")
     mode.add_argument("--collect", action="store_true", help="校验 analysis/out 下的 JSON")
     analyze.add_argument("--limit", type=int, default=0, help="只处理前 N 条（0=全部）")
+    analyze.add_argument("--strategy", choices=["default", "coverage"], default="default",
+                         help="文稿取段：default=关键词/开场/均匀，coverage=开头/中段/结尾")
     analyze.add_argument("--verbose", action="store_true", help="输出调试日志")
     analyze.add_argument("--quiet", action="store_true", help="不输出进度")
 
@@ -353,7 +355,7 @@ def _run_analyze(args: argparse.Namespace) -> int:
                 for issue in item["issues"][:5]:
                     print(f"    {issue['path']}: {issue['message']}")
             return 0
-        summary = emit_jobs(run, limit=args.limit, log=log)
+        summary = emit_jobs(run, limit=args.limit, log=log, strategy=args.strategy)
         accepted = int(summary.get("count") or 0)
         success = accepted > 0
         print("")

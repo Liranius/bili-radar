@@ -1,0 +1,207 @@
+"""用正式任务书审计分析：引文、锚点、结构是否只依赖已发送内容。
+
+审计结果直接写入 JSON（含检查器算出的计数与错误），任一项失败则退出码 1。
+
+用法：python tools/audit_analysis_inputs.py <run_dir> [--analysis-dir DIR] [--out FILE]
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+ANCHOR_RE = None
+
+
+def _parse_sent(job_text: str) -> dict[str, dict]:
+    sent: dict[str, dict] = {}
+    for line in job_text.splitlines():
+        if not line.startswith("- [E"):
+            continue
+        eid = line.split("]")[0][3:]
+        rest = line.split("] ", 1)[1]
+        parts = rest.split(" | ", 2)
+        record = {"source": parts[0].removeprefix("source="), "text": parts[-1],
+                  "anchor": None, "time_s": None}
+        if len(parts) == 3 and parts[1].startswith("P"):
+            page, span = parts[1].split(" ", 1)
+            start, end = span.rstrip("s").split("–")
+            record["anchor"] = {"page": int(page[1:]), "start": float(start), "end": float(end)}
+        elif len(parts) == 3 and parts[1].startswith("时间："):
+            record["time_s"] = float(parts[1].removeprefix("时间：").rstrip("s"))
+        sent[eid] = record
+    return sent
+
+
+def _anchor_inside(anchor: dict, allowed: dict) -> bool:
+    try:
+        return (int(anchor.get("page") or 1) == allowed["page"]
+                and float(anchor.get("start_s") or 0) >= allowed["start"] - 0.01
+                and float(anchor.get("end_s") or 0) <= allowed["end"] + 0.05)
+    except (TypeError, ValueError):
+        return False
+
+
+def _covered(ranges: list[tuple[float, float]], start: float, end: float) -> bool:
+    cursor = start
+    for seg_start, seg_end in sorted(ranges):
+        if seg_end <= cursor:
+            continue
+        if seg_start > cursor + 0.05:
+            break
+        cursor = max(cursor, seg_end)
+        if cursor >= end - 0.05:
+            return True
+    return cursor >= end - 0.05
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="分析输入审计")
+    parser.add_argument("run")
+    parser.add_argument("--analysis-dir", default="")
+    parser.add_argument("--out", default="")
+    args = parser.parse_args()
+    run = Path(args.run)
+    analysis_dir = Path(args.analysis_dir) if args.analysis_dir else run / "analysis"
+    out = Path(args.out) if args.out else run / "analysis" / "input-audit.json"
+
+    counts = {
+        "videos": 0, "claims": 0, "quotes_in_sent": 0, "anchored_claims": 0,
+        "anchors_in_range": 0, "hook_claims": 0, "hooks_in_sent_range": 0,
+        "structure_blocks": 0, "structure_covered": 0,
+    }
+    issues: list[dict] = []
+    files: list[dict] = []
+    for job in sorted((run / "analysis" / "jobs").glob("*.final.md")):
+        bvid = job.name[:-len(".final.md")]
+        text = job.read_text(encoding="utf-8")
+        files.append({"file": str(job.relative_to(run)).replace("\\", "/"),
+                      "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()})
+        sent = _parse_sent(text)
+        analysis_path = analysis_dir / f"{bvid}.json"
+        counts["videos"] += 1
+        if not analysis_path.exists():
+            issues.append({"bvid": bvid, "type": "missing_analysis", "message": "缺少分析文件"})
+            continue
+        analysis = json.loads(analysis_path.read_text(encoding="utf-8"))
+        claims = list(analysis.get("highlights") or [])
+        hook = analysis.get("hook")
+        if hook:
+            claims.append(hook)
+            counts["hook_claims"] += 1
+        for claim in claims:
+            counts["claims"] += 1
+            eid = str(claim.get("evidence_id") or "")
+            item = sent.get(eid)
+            if item is None:
+                issues.append({"bvid": bvid, "type": "unsent_id", "evidence_id": eid,
+                               "message": "引用了未发送的 E-ID"})
+                continue
+            quote = str(claim.get("quote") or "")
+            quote_ok = bool(quote and quote in item["text"])
+            if quote_ok:
+                counts["quotes_in_sent"] += 1
+            else:
+                issues.append({"bvid": bvid, "type": "quote_not_in_sent", "evidence_id": eid,
+                               "message": "引文不在已发送片段里"})
+            claim_type = str(claim.get("claim_type") or "")
+            source = str(claim.get("evidence_source") or "")
+            anchor = claim.get("time_anchor")
+            anchor_ok = False
+            if claim_type == "transcript_observation":
+                if not isinstance(anchor, dict):
+                    issues.append({"bvid": bvid, "type": "missing_anchor", "evidence_id": eid,
+                                   "message": "文稿结论缺少 time_anchor"})
+                else:
+                    counts["anchored_claims"] += 1
+                    start_s = float(anchor.get("start_s") or 0)
+                    end_s = float(anchor.get("end_s") or 0)
+                    item_anchor = item.get("anchor")
+                    if end_s < start_s:
+                        issues.append({"bvid": bvid, "type": "anchor_reversed",
+                                       "evidence_id": eid,
+                                       "message": "time_anchor 的 end_s 小于 start_s"})
+                    elif item_anchor is None:
+                        issues.append({"bvid": bvid, "type": "anchor_not_allowed",
+                                       "evidence_id": eid,
+                                       "message": "该证据类型不允许带时间锚点"})
+                    elif (int(anchor.get("page") or 1) != item_anchor["page"]
+                          or start_s < item_anchor["start"] - 0.01
+                          or end_s > item_anchor["end"] + 0.05):
+                        issues.append({"bvid": bvid, "type": "anchor_out_of_range",
+                                       "evidence_id": eid, "message": "锚点超出已发送区间"})
+                    else:
+                        counts["anchors_in_range"] += 1
+                        anchor_ok = True
+            elif source == "danmaku":
+                if not isinstance(anchor, dict):
+                    issues.append({"bvid": bvid, "type": "missing_anchor", "evidence_id": eid,
+                                   "message": "弹幕结论缺少 time_anchor"})
+                else:
+                    counts["anchored_claims"] += 1
+                    start_s = float(anchor.get("start_s") or 0)
+                    end_s = float(anchor.get("end_s") or 0)
+                    time_s = item.get("time_s")
+                    if time_s is None or abs(start_s - time_s) > 1.0:
+                        issues.append({"bvid": bvid, "type": "anchor_time_mismatch",
+                                       "evidence_id": eid,
+                                       "message": "弹幕时间锚点与证据时间不一致"})
+                    elif int(anchor.get("page") or 1) != 1:
+                        issues.append({"bvid": bvid, "type": "anchor_page_mismatch",
+                                       "evidence_id": eid,
+                                       "message": "弹幕 time_anchor 的分 P 与证据不一致"})
+                    elif end_s < start_s:
+                        issues.append({"bvid": bvid, "type": "anchor_reversed",
+                                       "evidence_id": eid,
+                                       "message": "time_anchor 的 end_s 小于 start_s"})
+                    else:
+                        counts["anchors_in_range"] += 1
+                        anchor_ok = True
+            elif anchor not in (None, {}):
+                issues.append({"bvid": bvid, "type": "anchor_not_allowed",
+                               "evidence_id": eid, "message": "该结论类型不允许带时间锚点"})
+            else:
+                anchor_ok = True
+            if claim is hook and quote_ok and anchor_ok:
+                counts["hooks_in_sent_range"] += 1
+        ranges: dict[int, list[tuple[float, float]]] = {}
+        for item in sent.values():
+            if item["anchor"]:
+                ranges.setdefault(item["anchor"]["page"], []).append(
+                    (item["anchor"]["start"], item["anchor"]["end"]))
+        for block in analysis.get("structure") or []:
+            counts["structure_blocks"] += 1
+            page = int(block.get("page") or 1)
+            start_s = float(block.get("start_s") or 0)
+            end_s = float(block.get("end_s") or 0)
+            if end_s < start_s:
+                issues.append({"bvid": bvid, "type": "structure_reversed",
+                               "message": "structure 的 end_s 小于 start_s"})
+                continue
+            if _covered(ranges.get(page) or [], start_s, end_s):
+                counts["structure_covered"] += 1
+            else:
+                issues.append({"bvid": bvid, "type": "structure_uncovered",
+                               "message": "结构块没有已发送片段支撑"})
+
+    result = {
+        "method": "只读取 analysis/jobs/*.final.md；引文/锚点/结构逐条核对",
+        "analysis_dir": str(analysis_dir),
+        "files": files,
+        "counts": counts,
+        "issues": issues,
+    }
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(json.dumps(counts, ensure_ascii=False))
+    print("issues", len(issues))
+    for issue in issues[:10]:
+        print(" ×", issue["bvid"], issue["type"], issue.get("evidence_id", ""), issue["message"])
+    return 1 if issues else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

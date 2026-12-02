@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import sys
 from pathlib import Path
 
 import bili_radar.transcribe as transcribe_module
@@ -1204,6 +1205,411 @@ def test_report_before_recollect_hides_stale_analysis():
         assert "通过 0 份" in report and "素材不足 1" in report and "单条引文失败 2" in report
         lines = [line for line in (run.path / "analysis.jsonl").read_text(encoding="utf-8").splitlines() if line]
         assert lines == []
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def _metadata_analysis(bvid: str) -> dict:
+    analysis = _analysis(bvid, title="视频1", highlights=[{
+        "claim_type": "title_claim", "evidence_source": "title",
+        "verification": "verified", "evidence_id": "E0", "quote": "视频1",
+        "type": "insight", "strength": 2, "why": "标题"}])
+    analysis["evidence_level"] = "metadata_only"
+    analysis["scores"] = {"hook": None, "structure": None, "evidence": 4, "emotion": 4}
+    return analysis
+
+
+def test_partial_collect_reports_pending_and_exports_only_collected():
+    root = ROOT / "data" / "_test_v01_partial_collect"
+    first, second = "BV1000000001", "BV1000000002"
+    run = _make_run(root, [_video(first, 1), _video(second, 2)])
+    try:
+        assert cli_main(["analyze", "--run-dir", str(run.path), "--emit-jobs"]) == 0
+        # 第二条保留上一轮的分析文件，但本轮没有收集它
+        run.write_json(f"analysis/{second}.json", _metadata_analysis(second))
+        run.write_json(f"analysis/out/{first}.json", _metadata_analysis(first))
+        assert cli_main(["analyze", "--run-dir", str(run.path), "--collect"]) == 0
+        assert cli_main(["report", "--run-dir", str(run.path), "--format", "md,jsonl"]) == 0
+        report = (run.path / "report.md").read_text(encoding="utf-8")
+        assert "通过 1 份" in report and "待处理 1" in report
+        lines = [line for line in (run.path / "analysis.jsonl").read_text(encoding="utf-8").splitlines() if line]
+        assert len(lines) == 1
+        assert first in lines[0] and second not in lines[0]
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_legacy_run_without_batch_id_keeps_collected_result():
+    root = ROOT / "data" / "_test_v01_legacy_batch"
+    bvid = "BV1000000001"
+    run = _make_run(root, [_video(bvid, 1)])
+    try:
+        assert cli_main(["analyze", "--run-dir", str(run.path), "--emit-jobs"]) == 0
+        run.write_json(f"analysis/{bvid}.json", _metadata_analysis(bvid))
+        # 旧格式：有 analyze_jobs 执行记录，但收集阶段没有 jobs_batch
+        run.record_execution("analyze_jobs", 0.1, success=True, count=1)
+        run.record_stage("analyze_collect", accepted=1, rejected=0, insufficient=0,
+                         failed_claims=0)
+        assert cli_main(["report", "--run-dir", str(run.path), "--format", "md,jsonl"]) == 0
+        report = (run.path / "report.md").read_text(encoding="utf-8")
+        assert "通过 1 份" in report and "待处理 0" in report
+        lines = [line for line in (run.path / "analysis.jsonl").read_text(encoding="utf-8").splitlines() if line]
+        assert len(lines) == 1
+
+        # 旧格式换稿：重新生成任务书后、本批收集前，旧分析必须转为待处理
+        import time as _time
+
+        _time.sleep(1.1)  # 旧格式只有秒级时间戳，跨一秒才能稳定区分先后
+        payload = json.loads((run.path / "videos.json").read_text(encoding="utf-8"))
+        payload["videos"][0]["title"] = "换过的标题"
+        run.write_json("videos.json", payload)
+        assert cli_main(["analyze", "--run-dir", str(run.path), "--emit-jobs"]) == 0
+        assert cli_main(["report", "--run-dir", str(run.path), "--format", "md,jsonl"]) == 0
+        report = (run.path / "report.md").read_text(encoding="utf-8")
+        assert "通过 0 份" in report and "待处理 1" in report
+        lines = [line for line in (run.path / "analysis.jsonl").read_text(encoding="utf-8").splitlines() if line]
+        assert lines == []
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_legacy_same_second_batch_uses_execution_order():
+    root = ROOT / "data" / "_test_v01_same_second"
+    bvid = "BV1000000001"
+    run = _make_run(root, [_video(bvid, 1)])
+    try:
+        assert cli_main(["analyze", "--run-dir", str(run.path), "--emit-jobs"]) == 0
+        run.write_json(f"analysis/{bvid}.json", _metadata_analysis(bvid))
+        # 模拟旧格式：收集执行记录没有 batch，阶段摘要也没有 jobs_batch
+        run.record_execution("analyze_collect", 0.01, success=True, accepted=1, count=1)
+        run.record_stage("analyze_collect", accepted=1, rejected=0, insufficient=0,
+                         failed_claims=0)
+
+        # 同一秒内换稿并重出任务书
+        payload = json.loads((run.path / "videos.json").read_text(encoding="utf-8"))
+        payload["videos"][0]["title"] = "换过的标题"
+        run.write_json("videos.json", payload)
+        assert cli_main(["analyze", "--run-dir", str(run.path), "--emit-jobs"]) == 0
+
+        # 把所有时间戳压到同一秒，确认判定不依赖秒级时间
+        manifest = run.read_json("manifest.json")
+        fixed = "2026-12-01T12:00:00+0800"
+        for entry in manifest.get("executions") or []:
+            entry["started_at"] = fixed
+            entry["ended_at"] = fixed
+        manifest["stages"]["analyze_collect"].pop("updated_ts", None)
+        manifest["stages"]["analyze_collect"]["updated_at"] = fixed
+        run.write_json("manifest.json", manifest)
+
+        assert cli_main(["report", "--run-dir", str(run.path), "--format", "md,jsonl"]) == 0
+        report = (run.path / "report.md").read_text(encoding="utf-8")
+        assert "通过 0 份" in report and "待处理 1" in report
+        lines = [line for line in (run.path / "analysis.jsonl").read_text(encoding="utf-8").splitlines() if line]
+        assert lines == []
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_verify_picks_requires_target_bv_rows():
+    sys.path.insert(0, str(ROOT / "tools"))
+    import verify_picks
+
+    root = ROOT / "data" / "_test_v01_picks"
+    shutil.rmtree(root, ignore_errors=True)
+    try:
+        (root / "transcripts").mkdir(parents=True)
+        (root / "analysis").mkdir(parents=True)
+        (root / "transcripts" / "BV1.json").write_text(json.dumps({
+            "segments": [{"page": 1, "start": 0.0, "end": 1.0, "text": "目标原句"}]},
+            ensure_ascii=False), encoding="utf-8")
+        hook = {"claim_type": "transcript_observation", "evidence_source": "transcript",
+                "verification": "verified", "evidence_id": "E1", "quote": "目标原句",
+                "time_anchor": {"page": 1, "start_s": 0.0, "end_s": 1.0},
+                "type": ["story"], "why": "开头"}
+        (root / "analysis" / "BV1.json").write_text(json.dumps(
+            {"bvid": "BV1", "hook": hook, "highlights": []}, ensure_ascii=False), encoding="utf-8")
+        other = {"bvid": "BV2", "hook": hook, "highlights": []}
+        (root / "analysis.jsonl").write_text(json.dumps(other, ensure_ascii=False) + "\n",
+                                             encoding="utf-8")
+        (root / "report.md").write_text(
+            "| BV2 | E1 | hook | transcript | P1 0.0–1.0s | 目标原句 | exact |\n"
+            "- 备注：目标原句\n", encoding="utf-8")
+        issues = verify_picks.check_pick(root, "BV1:1:0.0:1.0:目标原句")
+        assert any("报告证据行" in issue for issue in issues)
+        assert any("JSONL" in issue for issue in issues)
+
+        (root / "report.md").write_text(
+            "| BV1 | E1 | hook | transcript | P1 0.0–1.0s | 目标原句 | exact |\n",
+            encoding="utf-8")
+        (root / "analysis.jsonl").write_text(
+            json.dumps({"bvid": "BV1", "hook": hook, "highlights": []}, ensure_ascii=False) + "\n",
+            encoding="utf-8")
+        assert verify_picks.check_pick(root, "BV1:1:0.0:1.0:目标原句") == []
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_audit_reports_wrong_hook_quote(monkeypatch, capsys):
+    sys.path.insert(0, str(ROOT / "tools"))
+    import audit_analysis_inputs
+
+    root = ROOT / "data" / "_test_v01_audit"
+    shutil.rmtree(root, ignore_errors=True)
+    try:
+        (root / "analysis" / "jobs").mkdir(parents=True)
+        (root / "analysis" / "regen").mkdir(parents=True)
+        job = ("- [E0] source=title | 视频1\n"
+               "- [E1] source=transcript | P1 0.0–1.0s | 正确原句\n")
+        (root / "analysis" / "jobs" / "BV1.final.md").write_text(job, encoding="utf-8")
+        analysis = {
+            "bvid": "BV1", "evidence_level": "transcript",
+            "structure": [], "highlights": [],
+            "hook": {"claim_type": "transcript_observation", "evidence_source": "transcript",
+                     "verification": "verified", "evidence_id": "E1", "quote": "错误引句",
+                     "time_anchor": {"page": 1, "start_s": 0.0, "end_s": 1.0},
+                     "type": ["story"], "why": "开头"},
+        }
+        (root / "analysis" / "regen" / "BV1.json").write_text(
+            json.dumps(analysis, ensure_ascii=False), encoding="utf-8")
+        out = root / "analysis" / "audit.json"
+        monkeypatch.setattr(sys, "argv", ["audit", str(root),
+                                          "--analysis-dir", str(root / "analysis" / "regen"),
+                                          "--out", str(out)])
+        assert audit_analysis_inputs.main() == 1
+        result = json.loads(out.read_text(encoding="utf-8"))
+        assert result["counts"]["hook_claims"] == 1
+        assert result["counts"]["hooks_in_sent_range"] == 0
+        assert any(issue["type"] == "quote_not_in_sent" for issue in result["issues"])
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_coverage_strategy_spreads_across_pages():
+    from bili_radar.evidence import select_transcript_segments
+
+    segments = []
+    for page in (1, 2, 3):
+        for index in range(5):
+            segments.append({"page": page, "start": index * 20.0,
+                             "end": index * 20.0 + 20.0,
+                             "text": f"P{page}第{index}段" + chr(0xA000 + page * 10 + index) * 10})
+    chosen = select_transcript_segments({"segments": segments}, "AI", 3, strategy="coverage")
+    pages = [int(item["page"]) for item in chosen]
+    assert sorted(pages) == [1, 2, 3]
+    local = {int(item["page"]): float(item["start"]) for item in chosen}
+    assert local[1] < 30.0 and 30.0 <= local[2] <= 70.0 and local[3] >= 50.0
+
+
+def test_coverage_strategy_uses_page_durations_with_silent_tails():
+    from bili_radar.evidence import select_transcript_segments
+
+    segments = [{"page": 1, "start": 0.0, "end": 10.0, "text": "P1" + chr(0xA000) * 10},
+                {"page": 2, "start": 45.0, "end": 55.0, "text": "P2" + chr(0xA001) * 10}]
+    for index in range(10):
+        segments.append({"page": 3, "start": index * 10.0, "end": index * 10.0 + 10.0,
+                         "text": f"P3第{index}段" + chr(0xA002 + index) * 10})
+    transcript = {"segments": segments, "pages": [
+        {"page": 1, "duration_s": 100.0}, {"page": 2, "duration_s": 100.0},
+        {"page": 3, "duration_s": 100.0}]}
+    chosen = select_transcript_segments(transcript, "AI", 3, strategy="coverage")
+    assert [int(item["page"]) for item in chosen] == [1, 2, 3]
+    second = [item for item in chosen if int(item["page"]) == 2][0]
+    assert float(second["start"]) == 45.0
+
+
+def test_coverage_keeps_offset_for_page_without_transcript():
+    from bili_radar.evidence import select_transcript_segments
+
+    segments = [{"page": 2, "start": 45.0, "end": 55.0, "text": "P2" + chr(0xA001) * 10},
+                {"page": 2, "start": 90.0, "end": 100.0, "text": "P2尾" + chr(0xA003) * 10}]
+    for index in range(10):
+        segments.append({"page": 3, "start": index * 10.0, "end": index * 10.0 + 10.0,
+                         "text": f"P3第{index}段" + chr(0xA002 + index) * 10})
+    transcript = {"segments": segments, "pages": [
+        {"page": 1, "duration_s": 100.0}, {"page": 2, "duration_s": 100.0},
+        {"page": 3, "duration_s": 100.0}]}
+    chosen = select_transcript_segments(transcript, "AI", 3, strategy="coverage")
+    assert all(int(item["page"]) != 1 for item in chosen)
+    second = [item for item in chosen if int(item["page"]) == 2]
+    assert len(second) == 1 and float(second[0]["start"]) == 45.0
+
+    # 漏计 P1 的 100 秒时（无 pages 时长），P2 的 90–100 秒会被选中，本断言可检出
+    legacy = select_transcript_segments({"segments": segments}, "AI", 3, strategy="coverage")
+    legacy_starts = [float(item["start"]) for item in legacy if int(item["page"]) == 2]
+    assert 90.0 in legacy_starts
+
+
+def test_coverage_strategy_spreads_segments():
+    from bili_radar.evidence import select_transcript_segments
+
+    transcript = {"segments": [
+        {"page": 1, "start": index * 30.0, "end": index * 30.0 + 30.0,
+         "text": f"第{index}段" + chr(0xA000 + index) * 20} for index in range(10)]}
+    chosen = select_transcript_segments(transcript, "AI", 3, strategy="coverage")
+    starts = [float(item["start"]) for item in chosen]
+    assert len(starts) == 3
+    assert min(starts) < 60.0
+    assert any(90.0 <= start <= 210.0 for start in starts)
+    assert max(starts) > 240.0
+
+
+def test_audit_rejects_reversed_and_missing_anchor(monkeypatch):
+    sys.path.insert(0, str(ROOT / "tools"))
+    import audit_analysis_inputs
+
+    root = ROOT / "data" / "_test_v01_audit_anchor"
+    shutil.rmtree(root, ignore_errors=True)
+    try:
+        (root / "analysis" / "jobs").mkdir(parents=True)
+        (root / "analysis" / "regen").mkdir(parents=True)
+        (root / "analysis" / "jobs" / "BV1.final.md").write_text(
+            "- [E0] source=title | 视频1\n"
+            "- [E1] source=transcript | P1 0.0–5.0s | 原句\n", encoding="utf-8")
+        analysis = {
+            "bvid": "BV1", "evidence_level": "transcript", "structure": [], "hook": None,
+            "highlights": [{
+                "claim_type": "transcript_observation", "evidence_source": "transcript",
+                "verification": "verified", "evidence_id": "E1", "quote": "原句",
+                "time_anchor": {"page": 1, "start_s": 2.8, "end_s": 0.2}, "type": "insight",
+                "why": "倒置"}],
+        }
+        (root / "analysis" / "regen" / "BV1.json").write_text(
+            json.dumps(analysis, ensure_ascii=False), encoding="utf-8")
+        out = root / "analysis" / "audit.json"
+        monkeypatch.setattr(sys, "argv", ["audit", str(root),
+                                          "--analysis-dir", str(root / "analysis" / "regen"),
+                                          "--out", str(out)])
+        assert audit_analysis_inputs.main() == 1
+        assert any(issue["type"] == "anchor_reversed"
+                   for issue in json.loads(out.read_text(encoding="utf-8"))["issues"])
+
+        # 弹幕结论缺少时间锚点：收集器会移除，审计必须报错
+        (root / "analysis" / "jobs" / "BV1.final.md").write_text(
+            "- [E0] source=title | 视频1\n"
+            "- [E1] source=danmaku | 时间：1.0s | 弹幕原句\n", encoding="utf-8")
+        danmaku = {
+            "bvid": "BV1", "evidence_level": "comments", "structure": [], "hook": None,
+            "highlights": [{
+                "claim_type": "audience_reaction", "evidence_source": "danmaku",
+                "verification": "verified", "evidence_id": "E1", "quote": "弹幕原句",
+                "type": "insight", "why": "弹幕"}],
+        }
+        (root / "analysis" / "regen" / "BV1.json").write_text(
+            json.dumps(danmaku, ensure_ascii=False), encoding="utf-8")
+        assert audit_analysis_inputs.main() == 1
+        assert any(issue["type"] == "missing_anchor"
+                   for issue in json.loads(out.read_text(encoding="utf-8"))["issues"])
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_audit_rejects_reversed_structure(monkeypatch):
+    sys.path.insert(0, str(ROOT / "tools"))
+    import audit_analysis_inputs
+
+    root = ROOT / "data" / "_test_v01_audit_structure"
+    shutil.rmtree(root, ignore_errors=True)
+    try:
+        (root / "analysis" / "jobs").mkdir(parents=True)
+        (root / "analysis" / "regen").mkdir(parents=True)
+        (root / "analysis" / "jobs" / "BV1.final.md").write_text(
+            "- [E0] source=title | 视频1\n"
+            "- [E1] source=transcript | P1 0.0–5.0s | 原句\n", encoding="utf-8")
+        analysis = {
+            "bvid": "BV1", "evidence_level": "transcript", "hook": None, "highlights": [],
+            "structure": [{"page": 1, "start_s": 2.8, "end_s": 0.2,
+                           "role": "hook", "summary": "倒置"}],
+        }
+        (root / "analysis" / "regen" / "BV1.json").write_text(
+            json.dumps(analysis, ensure_ascii=False), encoding="utf-8")
+        out = root / "analysis" / "audit.json"
+        monkeypatch.setattr(sys, "argv", ["audit", str(root),
+                                          "--analysis-dir", str(root / "analysis" / "regen"),
+                                          "--out", str(out)])
+        assert audit_analysis_inputs.main() == 1
+        result = json.loads(out.read_text(encoding="utf-8"))
+        assert any(issue["type"] == "structure_reversed" for issue in result["issues"])
+        assert result["counts"]["structure_covered"] == 0
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def _checklist_fixture(root: Path) -> Path:
+    """构造最小有效榜单 + 清单；不依赖真实 data/runs。"""
+
+    root.mkdir(parents=True)
+    videos = [{"rank": index, "bvid": f"BV{index:010d}", "title": f"视频{index}"}
+              for index in range(1, 12)]
+    (root / "videos.json").write_text(
+        json.dumps({"videos": videos}, ensure_ascii=False), encoding="utf-8")
+
+    def row(label: str, number: int, bvid: str, span: str = "0.0–3.4s") -> str:
+        return f"| {label}{number} | 角度{number} | {bvid} | P1 | {span} | 原句 | ☐ |"
+
+    numbers = [1, 2, 3, 5, 6, 7, 8, 9, 10]
+    lines = ["# 清单", "## A 组：现状", "| 编号 | 角度 | BV | 分 P | 起止 | 原句 | 采用 |"]
+    lines += [row("A", number, f"BV{number:010d}") for number in numbers]
+    lines += ["## B 组：覆盖", "| 编号 | 角度 | BV | 分 P | 起止 | 原句 | 采用 |"]
+    lines += [row("B", number, f"BV{number:010d}") for number in numbers]
+    path = root / "list.md"
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return path
+
+
+def _run_checklist(monkeypatch, root: Path, path: Path, check_checklist) -> int:
+    monkeypatch.setattr(sys, "argv", ["check", str(path), "--a-run", str(root),
+                                      "--b-run", str(root)])
+    return check_checklist.main()
+
+
+def test_checklist_script_rejects_missing_rows_and_bad_span(monkeypatch, capsys):
+    sys.path.insert(0, str(ROOT / "tools"))
+    import check_checklist
+
+    root = ROOT / "data" / "_test_v01_checklist"
+    shutil.rmtree(root, ignore_errors=True)
+    try:
+        path = _checklist_fixture(root)
+        lines = path.read_text(encoding="utf-8").splitlines()
+        missing = [line for line in lines if not line.startswith("| A10 |")]
+        path.write_text("\n".join(missing), encoding="utf-8")
+        assert _run_checklist(monkeypatch, root, path, check_checklist) == 2
+        assert "应解析 9 条" in capsys.readouterr().out
+
+        bad_span = [line.replace("0.0–3.4s", "0.0-3.4s", 1) if line.startswith("| A1 |")
+                    else line for line in lines]
+        path.write_text("\n".join(bad_span), encoding="utf-8")
+        assert _run_checklist(monkeypatch, root, path, check_checklist) == 2
+        assert "无法解析分 P 或时间范围" in capsys.readouterr().out
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_checklist_script_rejects_duplicate_and_wrong_prefix(monkeypatch, capsys):
+    sys.path.insert(0, str(ROOT / "tools"))
+    import check_checklist
+
+    root = ROOT / "data" / "_test_v01_checklist_unique"
+    shutil.rmtree(root, ignore_errors=True)
+    try:
+        path = _checklist_fixture(root)
+        lines = path.read_text(encoding="utf-8").splitlines()
+        a1 = next(line for line in lines if line.startswith("| A1 |"))
+        b9 = next(line for line in lines if line.startswith("| B9 |"))
+        a10 = next(line for line in lines if line.startswith("| A10 |"))
+
+        def check(mutated: list[str], reason: str) -> None:
+            path.write_text("\n".join(mutated), encoding="utf-8")
+            assert _run_checklist(monkeypatch, root, path, check_checklist) == 2
+            assert reason in capsys.readouterr().out
+
+        check([a1 if line.startswith("| A2 |") else line for line in lines], "编号重复")
+        check([a10 if line.startswith("| B10 |") else line for line in lines], "编号前缀错误")
+        b9_bvid = b9.split("|")[3].strip()
+        check([line.replace("BV0000000010", b9_bvid) if line.startswith("| B10 |") else line
+               for line in lines], "BV 重复")
+        check([line.replace("BV0000000003", "BV0000000011") if line.startswith("| A3 |") else line
+               for line in lines], "编号与冻结排名不一致")
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

@@ -51,6 +51,53 @@ def _parse_ts(value: str) -> datetime | None:
         return None
 
 
+def _batch_state(run: Run, manifest: dict, *, has_jobs: bool) -> tuple[str, bool]:
+    """返回 (最新任务书批次, 是否属于旧批次)。
+
+    优先用收集阶段的 `jobs_batch`；旧格式没有该字段时，用执行历史推断：
+    收集执行之前最近一次成功的 analyze_jobs 批次即它对应的批次。
+    再退一步比较阶段摘要更新时间与最新任务书结束时间。
+    """
+
+    executions = manifest.get("executions") or []
+    latest_exec = run.last_execution("analyze_jobs") or {}
+    latest_batch = str(latest_exec.get("batch") or "")
+    collect_stage = (manifest.get("stages") or {}).get("analyze_collect") or {}
+    stage_batch = str(collect_stage.get("jobs_batch") or "")
+    if stage_batch:
+        return latest_batch, bool(has_jobs and latest_batch and stage_batch != latest_batch)
+    collect_execs = [entry for entry in executions if entry.get("stage") == "analyze_collect"]
+    jobs_execs = [entry for entry in executions
+                  if entry.get("stage") == "analyze_jobs" and entry.get("batch")]
+    if collect_execs:
+        # 优先用收集执行记录里的批次；同一秒内也能区分
+        exec_batch = str(collect_execs[-1].get("batch") or "")
+        if exec_batch and latest_batch:
+            return latest_batch, exec_batch != latest_batch
+        # 再按执行顺序回退：收集执行之前最近的一次任务书批次
+        last_collect_index = len(executions) - 1 - executions[::-1].index(collect_execs[-1])
+        for entry in reversed(executions[:last_collect_index]):
+            if entry.get("stage") == "analyze_jobs" and entry.get("batch") and latest_batch:
+                return latest_batch, str(entry["batch"]) != latest_batch
+    stage_updated = _parse_ts(collect_stage.get("updated_at", ""))
+    if latest_batch:
+        # 收集摘要写入之后任务书又被重新生成，说明旧摘要不属于当前批次；
+        # 用文件修改时间判断，且优先用带小数的 updated_ts 避免秒级截断误判。
+        jobs_dir = run.path / "analysis" / "jobs"
+        files = list(jobs_dir.glob("*.final.md")) if jobs_dir.exists() else []
+        if files:
+            newest = max(path.stat().st_mtime for path in files)
+            updated_ts = float(collect_stage.get("updated_ts") or 0)
+            if updated_ts:
+                return latest_batch, newest > updated_ts + 0.001
+            if stage_updated is not None:
+                return latest_batch, newest > stage_updated.timestamp() + 1.0
+    jobs_ended = _parse_ts(latest_exec.get("ended_at", ""))
+    if stage_updated is not None and jobs_ended is not None and latest_batch:
+        return latest_batch, stage_updated < jobs_ended
+    return latest_batch, False
+
+
 def _a6_metrics(manifest: dict) -> dict:
     executions = manifest.get("executions") or []
     stages = {str(entry.get("stage") or "") for entry in executions}
@@ -320,11 +367,16 @@ def _load(run: Run) -> dict:
     current_bvids = {path.name[:-len(".final.md")] for path in jobs}
     manifest = run.read_json("manifest.json", {}) or {}
     collect_stage = (manifest.get("stages") or {}).get("analyze_collect") or {}
-    latest_batch = str((run.last_execution("analyze_jobs") or {}).get("batch") or "")
-    collect_batch = str(collect_stage.get("jobs_batch") or "")
+    _, batch_stale = _batch_state(run, manifest, has_jobs=jobs_dir.exists())
     # 换稿后重新出任务书、还没跑本批收集：旧分析一律不导出、不计入
-    if jobs_dir.exists() and collect_stage and latest_batch != collect_batch:
+    if batch_stale:
         analyses = []
+    elif jobs_dir.exists() and collect_stage:
+        # 本批收集记录里列出实际通过的 BV；未被本批收集的旧分析不算“通过”
+        accepted_bvids = collect_stage.get("accepted_bvids")
+        if isinstance(accepted_bvids, list):
+            analyses = [analysis for analysis in analyses
+                        if str(analysis.get("bvid") or "") in set(accepted_bvids)]
     if jobs_dir.exists():
         analyses = [analysis for analysis in analyses
                     if str(analysis.get("bvid") or "") in current_bvids]
@@ -495,14 +547,12 @@ def build_stats(run: Run) -> dict:
     insufficient_count = len(loaded["insufficient"])
     accepted = len(analyses)
     # 有本轮的收集记录时，以收集记录为准（历史拒收文件保留，但不再计入）
-    collect_stage = (run.read_json("manifest.json", {}) or {}).get("stages", {}).get("analyze_collect") or {}
+    manifest = run.read_json("manifest.json", {}) or {}
+    collect_stage = (manifest.get("stages") or {}).get("analyze_collect") or {}
     has_batch = bool(loaded["jobs"])
-    latest_batch = str((run.last_execution("analyze_jobs") or {}).get("batch") or "")
-    stage_batch = str(collect_stage.get("jobs_batch") or "")
-    # 只有“收集记录属于最新任务书批次”时才采用它；否则视为本批尚未收集
+    _, stale_batch = _batch_state(run, manifest, has_jobs=has_batch)
     use_collect = (bool(collect_stage) and has_batch and "rejected" in collect_stage
-                   and stage_batch == latest_batch)
-    stale_batch = bool(collect_stage) and has_batch and not use_collect
+                   and not stale_batch)
     if use_collect:
         rejected_count = int(collect_stage.get("rejected") or 0)
         insufficient_count = int(collect_stage.get("insufficient") or 0)

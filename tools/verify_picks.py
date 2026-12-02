@@ -79,14 +79,16 @@ def check_pick(run: Path, spec: str) -> list[str]:
     if not transcript_path.exists():
         return [f"{bvid}: 缺少文稿"]
     transcript = json.loads(transcript_path.read_text(encoding="utf-8"))
-    segment = next((item for item in transcript.get("segments") or []
-                    if int(item.get("page") or 1) == page
-                    and abs(float(item.get("start") or 0) - start) < 0.01
-                    and abs(float(item.get("end") or 0) - end) < 0.05), None)
-    if segment is None:
+    covered = [item for item in transcript.get("segments") or []
+               if int(item.get("page") or 1) == page
+               and float(item.get("start") or 0) >= start - 0.05
+               and float(item.get("end") or 0) <= end + 0.05]
+    covered.sort(key=lambda item: float(item.get("start") or 0))
+    if (not covered or abs(float(covered[0].get("start") or 0) - start) > 0.05
+            or abs(float(covered[-1].get("end") or 0) - end) > 0.05):
         issues.append(f"{bvid}: 文稿里没有 P{page} {start}–{end}s 的片段")
-    elif quote not in segment["text"]:
-        issues.append(f"{bvid}: 引文不在该片段原文里")
+    elif quote not in " ".join(str(item.get("text") or "") for item in covered):
+        issues.append(f"{bvid}: 引文不在该区间原文里")
 
     analysis_path = run / "analysis" / f"{bvid}.json"
     if not analysis_path.exists():

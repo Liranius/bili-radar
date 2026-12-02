@@ -242,16 +242,23 @@ def _stale_transcript_items(items: dict[str, dict], transcript: dict) -> list[st
         sent_text = str(item.get("sent_text") or "")
         original = str(item.get("original_text") or sent_text)
         matched = False
-        for segment in segments:
-            if segment["page"] != page:
-                continue
-            if abs(segment["start"] - start) > 0.05 or abs(segment["end"] - end) > 0.05:
-                continue
-            current, _ = redact_text(segment["text"])
-            # 脱敏后文本相同不代表原句相同：还必须能对上本地原文
-            if sent_text and sent_text in current and original in segment["text"]:
-                matched = True
-                break
+        # 混合取段会把相邻两句合并成一条证据：按区间覆盖的连续片段拼接后再比对
+        first = next((segment for segment in segments
+                      if segment["page"] == page
+                      and abs(segment["start"] - start) <= 0.05), None)
+        if first is not None:
+            covered = [segment for segment in segments
+                       if segment["page"] == page
+                       and segment["start"] >= first["start"] - 0.05
+                       and segment["end"] <= end + 0.05]
+            covered.sort(key=lambda segment: segment["start"])
+            if (covered and abs(covered[0]["start"] - start) <= 0.05
+                    and abs(covered[-1]["end"] - end) <= 0.05):
+                current = " ".join(redact_text(segment["text"])[0] for segment in covered)
+                raw = " ".join(segment["text"] for segment in covered)
+                # 脱敏后文本相同不代表原句相同：还必须能对上本地原文
+                if sent_text and sent_text in current and original in raw:
+                    matched = True
         if not matched:
             stale.append(item_id)
     return stale
@@ -271,11 +278,20 @@ def _verify_local_quote(claim: dict, item: dict, transcript: dict) -> tuple[bool
 
     if item.get("source") != "transcript":
         return True, ""
-    segment = _transcript_segment_at(transcript, int(item.get("page") or 1),
-                                     float(item.get("start_s") or 0), float(item.get("end_s") or 0))
-    if segment is None:
+    page = int(item.get("page") or 1)
+    start = float(item.get("start_s") or 0)
+    end = float(item.get("end_s") or 0)
+    segments = [segment for segment in valid_segments(transcript)
+                if segment["page"] == page
+                and segment["start"] >= start - 0.05
+                and segment["end"] <= end + 0.05]
+    if not segments:
         return False, "当前文稿没有该时间区间的片段"
-    if str(claim.get("quote") or "") not in segment["text"]:
+    segments.sort(key=lambda segment: segment["start"])
+    if abs(segments[0]["start"] - start) > 0.05 or abs(segments[-1]["end"] - end) > 0.05:
+        return False, "当前文稿没有该时间区间的片段"
+    joined = " ".join(segment["text"] for segment in segments)
+    if str(claim.get("quote") or "") not in joined:
         return False, "引文不在当前本地该时间区间的原句里"
     return True, ""
 

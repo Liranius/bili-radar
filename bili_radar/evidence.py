@@ -157,6 +157,81 @@ def _add_item(items: list[dict], source: str, text: str, span: tuple[int, int], 
     })
 
 
+def _timeline(transcript: dict, segments: list[dict]) -> tuple[dict[int, float], float]:
+    """按所有已声明分 P 的时长累加全局偏移；无分 P 时长时回退到文稿末段。"""
+
+    declared = {int(page.get("page") or 1): float(page.get("duration_s") or 0)
+                for page in transcript.get("pages") or []}
+    pages = sorted(set(declared) | {int(segment.get("page") or 1) for segment in segments})
+    offsets: dict[int, float] = {}
+    cursor = 0.0
+    for page in pages:
+        offsets[page] = cursor
+        duration = declared.get(page) or 0.0
+        if duration <= 0:
+            duration = max(
+                (float(segment.get("end") or 0) for segment in segments
+                 if int(segment.get("page") or 1) == page), default=0.0)
+        cursor += duration
+    return offsets, cursor or 1.0
+
+
+def _merge_segments(first: dict, second: dict) -> dict:
+    return {"page": int(first.get("page") or 1),
+            "start": float(first.get("start") or 0),
+            "end": float(second.get("end") or 0),
+            "text": f"{first.get('text') or ''} {second.get('text') or ''}".strip()}
+
+
+def _select_hybrid(transcript: dict, segments: list[dict], keyword: str,
+                   limit: int) -> list[dict]:
+    """开头 + 中段 + 结尾各取一个锚点，并向相邻片段扩展一句上下文。"""
+
+    ordered = sorted(segments, key=lambda item: (int(item.get("page") or 1),
+                                                 float(item.get("start") or 0)))
+    offsets, duration = _timeline(transcript, ordered)
+
+    def global_mid(segment: dict) -> float:
+        page = int(segment.get("page") or 1)
+        return offsets.get(page, 0.0) + (float(segment.get("start") or 0)
+                                         + float(segment.get("end") or 0)) / 2
+
+    needle = normalize_text(keyword)
+    targets = [0.0, 0.9, 0.5, 0.25, 0.75, 0.35, 0.65, 0.15, 0.85]
+    used: set[int] = set()
+    picked: list[dict] = []
+    for fraction in targets:
+        if len(picked) >= limit:
+            break
+        candidates = [index for index in range(len(ordered)) if index not in used]
+        if not candidates:
+            break
+        if fraction == 0.5 and needle:
+            hits = [index for index in candidates
+                    if needle in normalize_text(ordered[index].get("text") or "")]
+            if hits:
+                candidates = hits
+        target = duration * fraction
+        index = min(candidates, key=lambda item: (
+            abs(global_mid(ordered[item]) - target),
+            -float(ordered[item].get("start") or 0)))
+        group = [index]
+        used.add(index)
+        follow = index + 1
+        if (follow < len(ordered) and follow not in used
+                and int(ordered[follow].get("page") or 1) == int(ordered[index].get("page") or 1)):
+            merged = _merge_segments(ordered[index], ordered[follow])
+            if len(merged["text"]) <= MAX_EXCERPT:
+                group.append(follow)
+                used.add(follow)
+        merged = ordered[group[0]]
+        for extra in group[1:]:
+            merged = _merge_segments(merged, ordered[extra])
+        picked.append(merged)
+    picked.sort(key=lambda item: (int(item.get("page") or 1), float(item.get("start") or 0)))
+    return picked
+
+
 def select_transcript_segments(transcript: dict, keyword: str, limit: int,
                                *, strategy: str = "default") -> list[dict]:
     """挑要发送的文稿片段。
@@ -179,6 +254,9 @@ def select_transcript_segments(transcript: dict, keyword: str, limit: int,
             return
         seen.add(key)
         chosen.append(segment)
+
+    if strategy == "hybrid":
+        return _select_hybrid(transcript, segments, keyword, limit)
 
     if strategy == "coverage":
         # 多 P：先按各分 P 的最大结束时间累加成全局时间轴，再映射回分 P 与局部时间

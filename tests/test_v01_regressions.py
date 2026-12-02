@@ -1439,6 +1439,24 @@ def test_coverage_keeps_offset_for_page_without_transcript():
     assert 90.0 in legacy_starts
 
 
+def test_hybrid_strategy_keeps_start_mid_end_with_context():
+    from bili_radar.evidence import select_transcript_segments
+
+    segments = []
+    for index in range(10):
+        segments.append({"page": 1, "start": index * 10.0, "end": index * 10.0 + 10.0,
+                         "text": f"第{index}段" + chr(0xA000 + index) * 10})
+    transcript = {"segments": segments, "pages": [{"page": 1, "duration_s": 100.0}]}
+    chosen = select_transcript_segments(transcript, "AI", 3, strategy="hybrid")
+    starts = [float(item["start"]) for item in chosen]
+    assert len(chosen) == 3
+    assert starts[0] == 0.0
+    assert starts[-1] >= 70.0
+    # 开头锚点会带上下一句作为上下文
+    assert chr(0xA001) in chosen[0]["text"]
+    assert len(chosen[0]["text"]) <= 120
+
+
 def test_coverage_strategy_spreads_segments():
     from bili_radar.evidence import select_transcript_segments
 
@@ -1612,6 +1630,20 @@ def test_checklist_script_rejects_duplicate_and_wrong_prefix(monkeypatch, capsys
                for line in lines], "编号与冻结排名不一致")
     finally:
         shutil.rmtree(root, ignore_errors=True)
+
+
+def test_merged_transcript_evidence_is_supported():
+    from bili_radar.analyze import _stale_transcript_items, _verify_local_quote
+
+    transcript = {"segments": [
+        {"page": 1, "start": 0.0, "end": 1.0, "text": "前半句"},
+        {"page": 1, "start": 1.0, "end": 2.0, "text": "后半句"},
+    ]}
+    item = {"source": "transcript", "page": 1, "start_s": 0.0, "end_s": 2.0,
+            "sent_text": "前半句 后半句", "original_text": "前半句 后半句"}
+    claim = {"quote": "前半句 后半句"}
+    assert _verify_local_quote(claim, item, transcript) == (True, "")
+    assert _stale_transcript_items({"E1": item}, transcript) == []
 
 
 # ---------------------------------------------------------------- P1-4 停止信号

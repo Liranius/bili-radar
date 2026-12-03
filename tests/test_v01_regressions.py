@@ -1439,6 +1439,23 @@ def test_coverage_keeps_offset_for_page_without_transcript():
     assert 90.0 in legacy_starts
 
 
+def test_default_emit_jobs_uses_hybrid():
+    root = ROOT / "data" / "_test_v01_default_hybrid"
+    bvid = "BV1000000001"
+    run = _make_run(root, [_video(bvid, 1, 300)])
+    try:
+        segments = [{"page": 1, "start": index * 15.0, "end": index * 15.0 + 15.0,
+                     "text": chr(0xA000 + index) * 10} for index in range(20)]
+        run.write_json(f"transcripts/{bvid}.json", _transcript(bvid, segments, duration=300.0))
+        assert cli_main(["analyze", "--run-dir", str(run.path), "--emit-jobs"]) == 0
+        evidence = json.loads((run.path / "evidence" / f"{bvid}.json").read_text(encoding="utf-8"))
+        first = next(item for item in evidence["items"] if item["source"] == "transcript")
+        # 默认 hybrid：开头锚点带相邻一句上下文，合并为 0–30 秒
+        assert first["start_s"] == 0.0 and first["end_s"] == 30.0
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 def test_hybrid_strategy_keeps_start_mid_end_with_context():
     from bili_radar.evidence import select_transcript_segments
 

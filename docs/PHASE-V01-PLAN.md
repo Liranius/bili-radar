@@ -31,7 +31,7 @@
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `--max-minutes` | 30 | 单条时长上限；超出记 `metadata_only(duration_over_limit)` |
+| `--max-minutes` | 60 | 单条时长上限；超出记 `metadata_only(duration_over_limit)` |
 | `--max-pages` | 1 | 分 P 默认只处理 P1；上限 3 |
 | `--model` | medium | faster-whisper；本机 3080 Ti 16G 实测可用 |
 | `--device` | auto | CUDA 不可用时自动退 CPU |

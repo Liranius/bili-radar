@@ -38,30 +38,37 @@ def check_video(run: Path, bvid: str) -> dict:
     analysis = json.loads((run / "analysis" / f"{bvid}.json").read_text(encoding="utf-8"))
     evidence = json.loads((run / "evidence" / f"{bvid}.json").read_text(encoding="utf-8"))
     audio = run / "audio" / f"{bvid}-p1.m4a"
-    sent_starts = {(item["page"], round(item["start_s"], 2)) for item in evidence["items"]
-                   if item["source"] == "transcript"}
+    sent_ranges = [(int(item["page"]), float(item["start_s"]), float(item["end_s"]))
+                   for item in evidence["items"] if item["source"] == "transcript"]
     claims = [claim for claim in analysis["highlights"]
               if claim.get("evidence_source") == "transcript" and claim.get("verification") == "verified"]
     unused = [segment for segment in transcript["segments"]
-              if (segment["page"], round(segment["start"], 2)) not in sent_starts][:2]
+              if not any(segment["page"] == page
+                         and segment["start"] >= start - 0.05
+                         and segment["end"] <= end + 0.05
+                         for page, start, end in sent_ranges)][:2]
     jsonl = (run / "analysis.jsonl").read_text(encoding="utf-8")
     report = (run / "report.md").read_text(encoding="utf-8")
 
     checks: list[dict] = []
     for claim in claims[:2]:
         anchor = claim["time_anchor"]
-        segment = next((item for item in transcript["segments"]
-                        if item["page"] == anchor["page"]
-                        and abs(item["start"] - anchor["start_s"]) < 0.01
-                        and abs(item["end"] - anchor["end_s"]) < 0.05), None)
+        covered = [item for item in transcript["segments"]
+                   if item["page"] == anchor["page"]
+                   and item["start"] >= anchor["start_s"] - 0.05
+                   and item["end"] <= anchor["end_s"] + 0.05]
+        covered.sort(key=lambda item: item["start"])
+        found = bool(covered and abs(covered[0]["start"] - anchor["start_s"]) < 0.05
+                     and abs(covered[-1]["end"] - anchor["end_s"]) < 0.05)
+        segment_text = " ".join(item["text"] for item in covered) if found else None
         checks.append({
             "kind": "claim",
             "evidence_id": claim["evidence_id"],
             "quote": claim["quote"],
             "anchor": anchor,
-            "segment_found": segment is not None,
-            "quote_in_segment": bool(segment and claim["quote"] in segment["text"]),
-            "segment_text": segment["text"] if segment else None,
+            "segment_found": found,
+            "quote_in_segment": bool(found and claim["quote"] in segment_text),
+            "segment_text": segment_text,
             "audio": volume_at(audio, anchor["start_s"],
                                max(1.0, min(30.0, anchor["end_s"] - anchor["start_s"]))),
             "quote_in_jsonl": claim["quote"] in jsonl,

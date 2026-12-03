@@ -50,7 +50,7 @@ data/asr-venv/Scripts/python.exe -m pip install faster-whisper nvidia-cublas-cu1
 ```
 
 - 默认 `medium` + CUDA `int8_float16`，CUDA 不可用时自动退 CPU `int8`；
-- 单条上限 30 分钟，分 P 默认只处理 P1（最多 3 P）；
+- 单条上限 60 分钟，分 P 默认只处理 P1（最多 3 P）；
 - 模型缓存在 `data/hf-cache`，音频与文稿均不提交仓库。
 
 ## 边界

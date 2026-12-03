@@ -168,7 +168,7 @@ def test_transcribe_duration_limit_marks_metadata_only(monkeypatch):
     try:
         assert cli_main(["transcribe", "--source-run", str(source.path),
                          "--runs-dir", str(root / "runs"), "--state-dir", str(root / "state"),
-                         "--min-interval", "0"]) == 0
+                         "--max-minutes", "30", "--min-interval", "0"]) == 0
         assert calls["playurl"] == 1
         run = max((root / "runs").iterdir(), key=lambda path: path.stat().st_mtime)
         blocked = json.loads((run / "transcripts" / "BV1000000002.json").read_text(encoding="utf-8"))
@@ -176,6 +176,28 @@ def test_transcribe_duration_limit_marks_metadata_only(monkeypatch):
         assert blocked["status"] == "metadata_only"
         assert blocked["reason"] == "duration_over_limit"
         assert blocked["segments"] == []
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_transcribe_default_allows_40min_video(monkeypatch):
+    root = ROOT / "data" / "_test_transcribe_default_limit"
+    videos = [_video("BV1000000001", 1, 60), _video("BV1000000002", 2, 2400)]
+    source = _source_run(root, videos)
+    client = FakeClient()
+    monkeypatch.setattr("bili_radar.cli._make_client", lambda args, log: client)
+    _patch_pipeline(monkeypatch)
+    try:
+        # 默认上限 60 分钟：40 分钟的教程不再被降级为 metadata_only
+        assert cli_main(["transcribe", "--source-run", str(source.path),
+                         "--runs-dir", str(root / "runs"), "--state-dir", str(root / "state"),
+                         "--min-interval", "0"]) == 0
+        run = max((root / "runs").iterdir(), key=lambda path: path.stat().st_mtime)
+        transcript = json.loads(
+            (run / "transcripts" / "BV1000000002.json").read_text(encoding="utf-8"))
+        assert transcript["source"] == "asr"
+        assert transcript["status"] == "ok"
+        assert transcript["segments"]
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

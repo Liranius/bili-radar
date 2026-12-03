@@ -94,7 +94,7 @@ def build_parser() -> argparse.ArgumentParser:
     transcribe.add_argument("--limit", type=int, default=0, help="只处理前 N 条（0=全部）")
     transcribe.add_argument("--max-pages", type=int, default=1,
                             help=f"每条最多处理几个分 P（默认 1，上限 {MAX_PAGES}）")
-    transcribe.add_argument("--max-minutes", type=int, default=30, help="单条时长上限（分钟，默认 30）")
+    transcribe.add_argument("--max-minutes", type=int, default=60, help="单条时长上限（分钟，默认 60）")
     transcribe.add_argument("--model", default="medium", help="faster-whisper 模型（默认 medium）")
     transcribe.add_argument("--device", default="auto", help="auto/cuda/cpu（默认 auto）")
     transcribe.add_argument("--min-chars", type=int, default=200, help="A8 达标字数（默认 200）")

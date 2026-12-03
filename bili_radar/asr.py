@@ -22,7 +22,7 @@ from .http import ApiError, BiliClient
 from .wbi import WbiSigner
 
 CN_TZ = timezone(timedelta(hours=8))
-DEFAULT_MAX_MINUTES = 30
+DEFAULT_MAX_MINUTES = 60
 DEFAULT_PAGES = 1
 MAX_PAGES = 3
 MIN_CHARS = 200

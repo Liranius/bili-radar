@@ -91,8 +91,13 @@ def find_span(quote: str, text: str) -> Optional[tuple[int, int, str]]:
 def _apply_redactions(text: str, redactions: list[dict]) -> str:
     for redaction in sorted(redactions, key=lambda entry: -len(str(entry.get("original") or ""))):
         original = str(redaction.get("original") or "")
-        if original:
-            text = text.replace(original, str(redaction.get("sent") or ""))
+        sent = str(redaction.get("sent") or "")
+        match = str(redaction.get("match") or "")
+        if match:
+            # 单字昵称：只替换明确语境中的那一处，普通同字保留
+            text = text.replace(match, str(redaction.get("prefix") or "") + sent)
+        elif original:
+            text = text.replace(original, sent)
     return text
 
 

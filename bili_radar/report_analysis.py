@@ -311,7 +311,12 @@ def _display_quote(claim: dict, item: dict | None) -> str:
     if not item:
         return quote
     for redaction in item.get("redactions") or []:
-        quote = quote.replace(redaction.get("original", ""), redaction.get("sent", ""))
+        match = str(redaction.get("match") or "")
+        if match:
+            quote = quote.replace(match, str(redaction.get("prefix") or "")
+                                  + str(redaction.get("sent") or ""))
+        else:
+            quote = quote.replace(redaction.get("original", ""), redaction.get("sent", ""))
     return quote
 
 

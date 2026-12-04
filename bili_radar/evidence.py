@@ -41,7 +41,8 @@ def reset_known_names() -> None:
 
 
 def short_name_warnings() -> list[str]:
-    return [f"单字昵称仅处理 @ 形式：{name}" for name in sorted(_SHORT_NAMES)]
+    return [f"单字昵称仅在明确身份语境（@/UP主/作者）脱敏，裸字保留：{name}"
+            for name in sorted(_SHORT_NAMES)]
 MAX_EXCERPT = 120
 MAX_ITEMS = 8
 MAX_RUN_ITEMS = 40
@@ -114,7 +115,8 @@ def redact_text(text: str) -> tuple[str, list[dict]]:
         token = f"[UP短{index}]"
 
         def replace_identity(match: re.Match, token: str = token, name: str = name) -> str:
-            redactions.append({"original": name, "sent": token})
+            redactions.append({"original": name, "sent": token,
+                               "match": match.group(0), "prefix": match.group(1)})
             return match.group(1) + token
 
         sent = pattern.sub(replace_identity, sent)
@@ -517,7 +519,7 @@ def build_evidence(run: Run, video: dict, *, keyword: Optional[str] = None,
             "skipped_reconstructable": skipped,
             "chars": sum(len(item["sent_text"]) for item in items),
         },
-        "warnings": [f"单字昵称仅处理 @ 形式：{name}" for name in sorted(_SHORT_NAMES)],
+        "warnings": short_name_warnings(),
     }
 
 

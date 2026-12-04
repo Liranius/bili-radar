@@ -178,6 +178,69 @@ def test_cross_process_short_name_identity_context():
         shutil.rmtree(root, ignore_errors=True)
 
 
+def test_cross_process_short_identity_full_chain():
+    cases = [
+        ("王", "UP主：王｜王者荣耀新手教程", "王者荣耀新手教程", "UP主：王"),
+        ("鹳", "作者：鹳｜新手教程，鹳鸟飞过", "鹳鸟飞过", "作者：鹳"),
+    ]
+    for index, (name, text, ordinary, identity) in enumerate(cases):
+        root = ROOT / "data" / f"_test_cross_process_short_full_{index}"
+        shutil.rmtree(root, ignore_errors=True)
+        try:
+            run = Run.create(root / "runs", "短名", {})
+            run.write_json("videos.json", {"query": {"keyword": "AI"}, "videos": [
+                {"bvid": BV, "title": text, "author": name, "duration_s": 60,
+                 "play": 100, "like": 10, "tags": [], "partition": "测试"}]})
+            segments = [{"page": 1, "start": 0.0, "end": 5.0, "text": text}]
+            for fill in range(9):
+                segments.append({"page": 1, "start": 5.0 + fill * 5.0,
+                                 "end": 10.0 + fill * 5.0,
+                                 "text": "补充内容" + chr(0xA000 + fill) * 20})
+            run.write_json(f"transcripts/{BV}.json", {
+                "source": "asr", "status": "ok", "chars": sum(len(item["text"]) for item in segments),
+                "pages": [{"page": 1, "source": "asr", "duration_s": 60.0}],
+                "segments": segments,
+            })
+            assert _run("analyze", "--run-dir", str(run.path), "--emit-jobs").returncode == 0
+            job = (run.path / "analysis" / "jobs" / f"{BV}.final.md").read_text(encoding="utf-8")
+            assert identity not in job
+            assert ordinary in job
+            assert "[UP短1]" in job
+
+            evidence = json.loads((run.path / "evidence" / f"{BV}.json").read_text(encoding="utf-8"))
+            transcript_item = next(item for item in evidence["items"]
+                                   if item["source"] == "transcript")
+            expected = transcript_item["original_text"]
+            assert ordinary in expected
+            run.write_json(f"analysis/out/{BV}.json", _analysis_from_evidence(run))
+            collected = _run("analyze", "--run-dir", str(run.path), "--collect")
+            assert collected.returncode == 0, collected.stdout + collected.stderr
+            assert "通过 1 条" in collected.stdout
+            assert "单条引文失败 0 条" in collected.stdout
+            analysis = json.loads((run.path / "analysis" / f"{BV}.json").read_text(encoding="utf-8"))
+            claim = next(item for item in analysis["highlights"]
+                         if item["claim_type"] == "transcript_observation")
+            assert claim["quote"] == expected
+            assert claim["time_anchor"] == {"page": transcript_item["page"],
+                                            "start_s": transcript_item["start_s"],
+                                            "end_s": transcript_item["end_s"]}
+            assert _run("report", "--run-dir", str(run.path), "--format", "md,csv,jsonl").returncode == 0
+            report = (run.path / "report.md").read_text(encoding="utf-8")
+            jsonl = (run.path / "analysis.jsonl").read_text(encoding="utf-8")
+            assert identity not in report and identity not in jsonl
+            assert ordinary in report and ordinary in jsonl
+            assert "A4 非标题证据：**1/1**" in report
+
+            transcript = json.loads((run.path / "transcripts" / f"{BV}.json").read_text(encoding="utf-8"))
+            transcript["segments"][0]["text"] = text + "（已修改）"
+            run.write_json(f"transcripts/{BV}.json", transcript)
+            stale = _run("analyze", "--run-dir", str(run.path), "--collect")
+            assert stale.returncode == 0
+            assert "整份拒绝 1 条" in stale.stdout
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+
 def test_cross_process_same_batch_three_collects():
     root = ROOT / "data" / "_test_cross_process_history"
     shutil.rmtree(root, ignore_errors=True)

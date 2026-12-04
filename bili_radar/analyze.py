@@ -6,6 +6,7 @@ v0 由 Agent 执行分析：CLI 产出任务书，Agent 写 JSON，CLI 收集并
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 import re
@@ -643,6 +644,27 @@ def job_sent_items(job_text: str) -> dict[str, dict]:
     return sent
 
 
+def _record_reanalysis(run: Run, bvid: str, old: dict, new_batch: str) -> str:
+    """归档旧分析并返回 reanalyzed_from；旧批次文件保持不变。"""
+
+    old_batch = str((old.get("provenance") or {}).get("batch") or "unknown-old")
+    archive = f"analysis/history/{old_batch}/{bvid}.json"
+    old_path = run.path / archive
+    if not old_path.exists():
+        run.write_json(archive, old)
+    old_bytes = (run.path / f"analysis/{bvid}.json").read_bytes()
+    old_sha = hashlib.sha256(old_bytes).hexdigest()
+    history = run.read_json("analysis/history.json", {}) or {}
+    history.setdefault(bvid, []).append({
+        "batch": new_batch,
+        "reanalyzed_from": old_batch,
+        "archived": archive,
+        "old_sha256": old_sha,
+    })
+    run.write_json("analysis/history.json", history)
+    return old_batch
+
+
 def collect(run: Run, *, log: Optional[EventLog] = None) -> dict:
     log = log or EventLog()
     jobs_exec = run.last_execution("analyze_jobs") or {}
@@ -760,12 +782,18 @@ def collect(run: Run, *, log: Optional[EventLog] = None) -> dict:
             continue
         claim_failures = _quote_failure_count(issues)
         failed_claims += claim_failures
+        old_analysis = run.read_json(f"analysis/{bvid}.json", None)
+        reanalyzed_from = ""
+        if isinstance(old_analysis, dict):
+            reanalyzed_from = _record_reanalysis(run, bvid, old_analysis, jobs_batch)
         normalized["provenance"] = {
             "backend": "agent",
             "model": "session",
             "generated_at": now_iso(),
             "schema_sha": schema.get("$id", ""),
             "failed_claims": claim_failures,
+            "batch": jobs_batch,
+            "reanalyzed_from": reanalyzed_from,
         }
         final_issues = schema_lib.validate(normalized, schema)
         if final_issues:

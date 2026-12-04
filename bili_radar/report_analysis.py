@@ -700,6 +700,8 @@ def build_stats(run: Run) -> dict:
 
 
 def _coverage_label(coverage: dict, total: int) -> str:
+    if coverage.get("mode") == "ranking":
+        return f"平台榜单快照中的前 {total}"
     prefix = "本次查询全量候选中的前" if coverage.get("value") == "complete" else "已取候选中的前"
     return f"{prefix} {total}"
 
@@ -716,7 +718,14 @@ def render_markdown(stats: dict) -> str:
 
     lines.append("## 1. 速读")
     lines.append("")
-    lines.append(f"- 关键词：**{query.get('keyword')}**；窗口：{query.get('window_begin_iso')} → {query.get('window_end_iso')}。")
+    if query.get("source") == "ranking":
+        partition = query.get("partition_name") or f"rid={query.get('rid')}"
+        lines.append(f"- 榜单：**{('全站' if query.get('rid') == 0 else '分区')}排行榜快照**"
+                     f"（{partition}）；快照：{query.get('snapshot_at')}；排序：平台原始名次。")
+        lines.append(f"- 数量：返回 {coverage.get('returned')} 条 → 合格候选 "
+                     f"{coverage.get('candidate_count')} 条 → 入选 {coverage.get('selected_count')} 条。")
+    else:
+        lines.append(f"- 关键词：**{query.get('keyword')}**；窗口：{query.get('window_begin_iso')} → {query.get('window_end_iso')}。")
     lines.append(f"- 榜单标签：**{_coverage_label(coverage, counts['videos'])}**"
                  f"（coverage=`{coverage.get('value')}`，stop_reason=`{coverage.get('stop_reason')}`）。")
     lines.append(f"- 样本：视频 {counts['videos']} 条；任务书 {counts['attempted']} 份；通过 {counts['accepted']} 份；"
@@ -775,7 +784,9 @@ def render_markdown(stats: dict) -> str:
         for formula, count in stats["title_formulas"]:
             lines.append(f"  - {formula}（{count}）")
     if stats["partitions"]:
-        lines.append("- 题材/分区频次：" + "、".join(f"{name} {count}" for name, count in stats["partitions"]) + "。")
+        lines.append("- 题材/分区频次（分母：入选 "
+                 f"{counts['videos']} 条）：" + "、".join(
+                     f"{name} {count}" for name, count in stats["partitions"]) + "。")
     if stats["comment_topics"]:
         lines.append("- 热评主题（2–4 字高频词，仅描述本次样本）："
                      + "、".join(f"{item['token']} {item['count']}" for item in stats["comment_topics"]) + "。")

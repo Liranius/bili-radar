@@ -8,7 +8,9 @@ Phase 1 修复点：
 
 from __future__ import annotations
 
+import hashlib
 import html
+import json
 import re
 import time
 import urllib.parse
@@ -21,6 +23,8 @@ from .http import ApiError, BudgetExceeded
 from .limits import StopSignal
 
 SEARCH_ENDPOINT = "/x/web-interface/search/type"
+RANKING_ENDPOINT = "/x/web-interface/ranking/v2"
+RANKING_FILTER_RULES = "ranking-v1"
 PLATFORM_RESULT_CAP = 1000
 CN_TZ = timezone(timedelta(hours=8))
 
@@ -328,6 +332,169 @@ def discover(client, options: DiscoverOptions, log=None) -> dict:
         },
         "videos": selected,
     }
+
+
+class RankingResponseError(Exception):
+    """排行榜响应结构不符合契约。"""
+
+
+@dataclass
+class RankingOptions:
+    rid: int = 0
+    limit: int = 10
+    filters: dict = field(default_factory=lambda: {
+        "duration_min": 30,
+        "exclude_title_regex": list(DEFAULT_FILTERS["exclude_title_regex"]),
+    })
+
+
+def normalize_ranking_item(item: dict, position: int) -> dict:
+    stat = item.get("stat") if isinstance(item.get("stat"), dict) else {}
+    owner = item.get("owner") if isinstance(item.get("owner"), dict) else {}
+    pic = str(item.get("pic") or "")
+    cover = "https:" + pic if pic.startswith("//") else pic
+    pubdate = int(item.get("pubdate") or 0)
+    return {
+        "bvid": str(item.get("bvid") or ""),
+        "aid": int(item.get("aid") or 0),
+        "cid": int(item.get("cid") or 0),
+        "title": clean_text(item.get("title")),
+        "author": clean_text(owner.get("name")),
+        "mid": int(owner.get("mid") or 0),
+        "pubdate": pubdate,
+        "pubdate_iso": iso_time(pubdate),
+        "duration_s": parse_duration(item.get("duration")),
+        "play": int(stat.get("view") or 0),
+        "like": int(stat.get("like") or 0),
+        "coin": int(stat.get("coin") or 0),
+        "favorite": int(stat.get("favorite") or 0),
+        "share": int(stat.get("share") or 0),
+        "reply": int(stat.get("reply") or 0),
+        "danmaku": int(stat.get("danmaku") or 0),
+        "tags": [],
+        "partition": clean_text(item.get("tname")),
+        "cover_url": cover,
+        "description": clean_text(item.get("desc")),
+        "rank": position,
+        "matched_keywords": [],
+        "search": [{"source": "ranking", "position": position}],
+    }
+
+
+def evaluate_ranking(video: dict, filters: dict) -> tuple[bool, str]:
+    """榜单入样：只做时长与标题排除，不做发布时间/点赞率过滤。"""
+
+    duration = int(video.get("duration_s") or 0)
+    if duration and duration < int(filters.get("duration_min") or 0):
+        return False, "duration_min"
+    title = video.get("title") or ""
+    for pattern in filters.get("exclude_title_regex") or []:
+        if re.search(pattern, title):
+            return False, "title_excluded"
+    return True, "ok"
+
+
+def ranking_page(client, rid: int) -> dict:
+    params = {"rid": rid, "type": "all"}
+    referer = "https://www.bilibili.com/v/popular/rank/all" if rid == 0 else \
+        "https://www.bilibili.com/v/popular/rank/all"
+    payload = client.get_json(RANKING_ENDPOINT, params, referer=referer, cache_ttl=0)
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict) or not isinstance(data.get("list"), list):
+        raise RankingResponseError("排行榜响应缺少 data.list 或类型不正确")
+    return data
+
+
+def discover_ranking(client, options: RankingOptions, log=None) -> dict:
+    data = ranking_page(client, options.rid)
+    items = data.get("list") or []
+    returned = len(items)
+    rejected: Counter = Counter()
+    duplicates = 0
+    candidates: list[dict] = []
+    seen: set[str] = set()
+
+    for position, item in enumerate(items, start=1):
+        if not isinstance(item, dict) or not item.get("bvid"):
+            rejected["not_video"] += 1
+            continue
+        video = normalize_ranking_item(item, position)
+        ok, reason = evaluate_ranking(video, options.filters)
+        if not ok:
+            rejected[reason] += 1
+            continue
+        if video["bvid"] in seen:
+            duplicates += 1
+            continue
+        seen.add(video["bvid"])
+        candidates.append(video)
+
+    candidate_count = len(candidates)
+    selected = candidates[: max(0, options.limit)]
+    selected_count = len(selected)
+    if returned == 0:
+        value, stop_reason = "empty", "empty"
+    elif selected_count < candidate_count:
+        value, stop_reason = "complete", "limit_reached"
+    else:
+        value, stop_reason = "complete", "snapshot_fetched"
+
+    snapshot_at = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    ranking_hash = hashlib.sha256(
+        json.dumps([[item["bvid"], item["rank"]] for item in candidates],
+                   ensure_ascii=False).encode("utf-8")).hexdigest()
+    payload = {
+        "created_at": snapshot_at,
+        "query": {
+            "source": "ranking",
+            "keyword": "",
+            "rid": options.rid,
+            "partition_name": None,
+            "snapshot_id": "",
+            "snapshot_at": snapshot_at,
+            "limit": options.limit,
+            "filter_rules": RANKING_FILTER_RULES,
+        },
+        "ranking": {
+            "sort": "platform_rank",
+            "snapshot": True,
+            "note": str(data.get("note") or ""),
+            "ranking_hash": ranking_hash,
+        },
+        "coverage": {
+            "mode": "ranking",
+            "value": value,
+            "returned": returned,
+            "candidate_count": candidate_count,
+            "rejected": dict(rejected),
+            "duplicates": duplicates,
+            "selected_count": selected_count,
+            "snapshot_at": snapshot_at,
+            "stop_reason": stop_reason,
+            "filter_rules": RANKING_FILTER_RULES,
+        },
+        "videos": selected,
+        "snapshot_items": [
+            {"bvid": item["bvid"], "rank": item["rank"], "tname": item["partition"],
+             "duration_s": item["duration_s"], "pubdate": item["pubdate"],
+             "stat": {"view": item["play"], "like": item["like"],
+                      "coin": item["coin"], "favorite": item["favorite"],
+                      "share": item["share"], "reply": item["reply"],
+                      "danmaku": item["danmaku"]}}
+            for item in candidates
+        ],
+    }
+    snapshot_id = hashlib.sha256(json.dumps(
+        {"rid": options.rid, "at": snapshot_at,
+         "bvid_rank": [[item["bvid"], item["rank"]] for item in candidates]},
+        ensure_ascii=False).encode("utf-8")).hexdigest()
+    payload["query"]["snapshot_id"] = snapshot_id
+    if log:
+        log.info("discover.ranking",
+                 f"返回 {returned} 条，候选 {candidate_count} 条，入选 {selected_count} 条",
+                 returned=returned, candidate_count=candidate_count,
+                 selected_count=selected_count, rid=options.rid)
+    return payload
 
 
 def probe_window(client, keyword: str, *, begin: int, end: int, order: str = "click",

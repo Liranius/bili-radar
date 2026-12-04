@@ -10,10 +10,10 @@ from pathlib import Path
 
 from .analyze import collect, emit_jobs
 from .asr import AsrOptions, AsrUnavailable, MAX_PAGES
-from .discover import (DEFAULT_FILTERS, DiscoverOptions, discover, evaluate_window_probe,
-                       probe_window)
+from .discover import (DEFAULT_FILTERS, DiscoverOptions, RankingOptions, RankingResponseError,
+                       discover, discover_ranking, evaluate_window_probe, probe_window)
 from .fetch import FetchOptions, fetch_run
-from .http import BiliClient, BudgetExceeded
+from .http import ApiError, BiliClient, BudgetExceeded
 from .limits import StopSignal
 from .log import EventLog
 from .report import render_phase0
@@ -53,6 +53,21 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
     _add_client_args(parser)
 
 
+def _add_discover_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--keyword", default=None, help="关键词（省略时：AI工具）")
+    parser.add_argument("--days", type=int, default=None, help="时间窗天数（关键词模式默认 30）")
+    parser.add_argument("--limit", type=int, default=10, help="取前 N 条（默认 10）")
+    parser.add_argument("--pages", type=int, default=None, help="最多翻页数（关键词模式默认 3）")
+    parser.add_argument("--page-size", type=int, default=None, help="每页条数（关键词模式默认 20）")
+    parser.add_argument("--exhaustive", action="store_true", default=None,
+                        help="翻到自然末页（关键词模式）")
+    parser.add_argument("--hot", action="store_true", help="排行榜快照模式（默认全站 rid=0）")
+    parser.add_argument("--partition", type=int, default=None,
+                        help="分区 rid（仅 --hot 可用，默认 0）")
+    parser.add_argument("--runs-dir", default="data/runs", help="运行目录根（默认 data/runs）")
+    _add_client_args(parser)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="bili-radar", description="B站热门视频爆点分析工具")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -61,7 +76,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common(phase0)
 
     disc = sub.add_parser("discover", help="只跑发现链路，输出 videos.json")
-    _add_common(disc)
+    _add_discover_args(disc)
 
     fetch = sub.add_parser("fetch", help="采集详情、评论、弹幕与封面")
     fetch.add_argument("--run-dir", default="latest", help="运行目录或 latest（默认 latest）")
@@ -252,10 +267,99 @@ def _run_phase0(args: argparse.Namespace) -> int:
         client.close()
 
 
+def _write_ranking_stopped(run: Run, reason: str, message: str, budget: dict) -> None:
+    run.write_json("discovery/stopped.json", {
+        "reason": reason,
+        "message": message,
+        "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "budget": budget,
+    })
+    run.record_stage("discover", stopped=reason, requests=budget.get("requests"))
+    print(f"× 运行已停止：{reason}（{message}）", file=sys.stderr)
+    print(f"运行目录：{run.path}", file=sys.stderr)
+
+
 def _run_discover(args: argparse.Namespace) -> int:
-    options = _options(args)
+    if args.hot:
+        explicit = [name for name, value in (
+            ("--keyword", args.keyword), ("--days", args.days), ("--pages", args.pages),
+            ("--page-size", args.page_size), ("--exhaustive", args.exhaustive)) if value is not None]
+        if explicit:
+            print(f"× --hot 不能与 {', '.join(explicit)} 同时使用", file=sys.stderr)
+            return 2
+        if not 1 <= args.limit <= 10:
+            print("× --hot 的 --limit 必须在 1–10 之间", file=sys.stderr)
+            return 2
+        rid = 0 if args.partition is None else args.partition
+        if rid < 0:
+            print("× --partition 不能为负数", file=sys.stderr)
+            return 2
+        label = "排行榜" if rid == 0 else f"排行榜-分区{rid}"
+        options = RankingOptions(rid=rid, limit=args.limit)
+        params = {"source": "ranking", "rid": rid, "limit": args.limit}
+        run = Run.create(args.runs_dir, label, params)
+        log = EventLog(run.path / "events.jsonl", verbose=args.verbose, quiet=args.quiet)
+        client = _make_client(args, log)
+        started = time.time()
+        success = False
+        try:
+            try:
+                discovery = discover_ranking(client, options, log=log)
+            except StopSignal as exc:
+                _write_ranking_stopped(run, exc.reason, str(exc), _budget(client, started, args))
+                return STOPPED_EXIT
+            except BudgetExceeded as exc:
+                print(f"× {exc}", file=sys.stderr)
+                return 2
+            except (RankingResponseError, ApiError) as exc:
+                _write_ranking_stopped(run, "ranking_failed", str(exc),
+                                       _budget(client, started, args))
+                return 2
+            snapshot_items = discovery.pop("snapshot_items", [])
+            snapshot_id = discovery["query"]["snapshot_id"]
+            run.write_json(f"discovery/ranking-{rid}-{snapshot_id[:12]}.json", {
+                "source": "ranking",
+                "endpoint": "/x/web-interface/ranking/v2",
+                "rid": rid,
+                "snapshot_at": discovery["query"]["snapshot_at"],
+                "note": discovery["ranking"].get("note") or "",
+                "ranking_hash": discovery["ranking"].get("ranking_hash") or "",
+                "items": snapshot_items,
+            })
+            discovery["run_id"] = run.path.name
+            run.write_json("videos.json", discovery)
+            success = True
+            coverage = discovery["coverage"]
+            run.record_stage("discover", coverage=coverage["value"],
+                             stop_reason=coverage["stop_reason"],
+                             candidates=coverage["candidate_count"],
+                             returned=coverage["returned"],
+                             selected=coverage["selected_count"],
+                             requests=client.stats["requests"])
+            print("")
+            print(f"运行目录：{run.path}")
+            print(f"榜单 rid={rid}：返回 {coverage['returned']} 条，候选 "
+                  f"{coverage['candidate_count']} 条，入选 {coverage['selected_count']} 条")
+            budget = _budget(client, started, args)
+            print(f"请求 {budget['requests']} 次，拦截 {budget['blocked']} 次，"
+                  f"耗时 {budget['wall_clock_s']} 秒")
+            return 0
+        finally:
+            run.record_execution("discover", time.time() - started, success=success)
+            client.close()
+
+    if args.partition is not None:
+        print("× --partition 只能与 --hot 一起使用", file=sys.stderr)
+        return 2
+    keyword = args.keyword or "AI工具"
+    days = 30 if args.days is None else args.days
+    pages = 3 if args.pages is None else args.pages
+    page_size = 20 if args.page_size is None else args.page_size
+    options = DiscoverOptions(keyword=keyword, days=days, limit=args.limit, pages=pages,
+                              page_size=page_size, exhaustive=bool(args.exhaustive))
     params = {"keyword": options.keyword, "days": options.days, "limit": options.limit,
-              "pages": options.pages, "page_size": options.page_size, "exhaustive": options.exhaustive}
+              "pages": options.pages, "page_size": options.page_size,
+              "exhaustive": options.exhaustive}
     run = Run.create(args.runs_dir, options.keyword, params)
     log = EventLog(run.path / "events.jsonl", verbose=args.verbose, quiet=args.quiet)
     client = _make_client(args, log)
@@ -283,8 +387,20 @@ def _run_discover(args: argparse.Namespace) -> int:
         client.close()
 
 
+def _ensure_valid_run(run: Run, *, require_videos: bool = True) -> bool:
+    if (run.path / "discovery" / "stopped.json").exists():
+        print("× 该运行已停止，不能进入下游；请重新执行 discover", file=sys.stderr)
+        return False
+    if require_videos and not (run.path / "videos.json").exists():
+        print("× 缺少 videos.json，该运行没有有效榜单", file=sys.stderr)
+        return False
+    return True
+
+
 def _run_fetch(args: argparse.Namespace) -> int:
     run = Run.resolve(args.run_dir, args.runs_dir)
+    if not _ensure_valid_run(run):
+        return 2
     log = EventLog(run.path / "events.jsonl", verbose=args.verbose, quiet=args.quiet)
     client = _make_client(args, log)
     started = time.time()
@@ -327,6 +443,8 @@ def _run_fetch(args: argparse.Namespace) -> int:
 
 def _run_analyze(args: argparse.Namespace) -> int:
     run = Run.resolve(args.run_dir, args.runs_dir)
+    if not _ensure_valid_run(run, require_videos=False):
+        return 2
     log = EventLog(run.path / "events.jsonl", verbose=args.verbose, quiet=args.quiet)
     started = time.time()
     stage = "analyze_collect" if args.collect else "analyze_jobs"
@@ -407,6 +525,8 @@ def _run_transcribe(args: argparse.Namespace) -> int:
     except (RuntimeError, FileNotFoundError) as exc:
         print(f"× {exc}", file=sys.stderr)
         return 2
+    if not _ensure_valid_run(run):
+        return 2
     log = EventLog(run.path / "events.jsonl", verbose=args.verbose, quiet=args.quiet)
     client = _make_client(args, log)
     started = time.time()
@@ -451,6 +571,8 @@ def _run_transcribe(args: argparse.Namespace) -> int:
 
 def _run_report(args: argparse.Namespace) -> int:
     run = Run.resolve(args.run_dir, args.runs_dir)
+    if not _ensure_valid_run(run, require_videos=False):
+        return 2
     formats = {item.strip() for item in str(args.format).split(",") if item.strip()}
     unknown = formats - {"md", "csv", "jsonl"}
     if unknown:

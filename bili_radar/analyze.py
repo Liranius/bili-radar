@@ -58,6 +58,10 @@ def _as_float(value, default: float = -1.0) -> float:
 
 
 # ---------------------------------------------------------------- 引文匹配
+def _is_normalized_char(char: str) -> bool:
+    return not char.isspace() and (char.isalnum() or "\u4e00" <= char <= "\u9fff")
+
+
 def _norm_with_index(text: str) -> tuple[str, list[int]]:
     chars: list[str] = []
     index: list[int] = []
@@ -85,6 +89,21 @@ def find_span(quote: str, text: str) -> Optional[tuple[int, int, str]]:
         return None
     start = mapping[found]
     end = mapping[found + len(needle) - 1] + 1
+    # 归一化会忽略边界标点；把引文首尾自带的标点补回，避免截断 [UP短1] 这类占位符
+    first = next((index for index, char in enumerate(quote) if _is_normalized_char(char)), None)
+    last = next((index for index in range(len(quote) - 1, -1, -1)
+                 if _is_normalized_char(quote[index])), None)
+    if first is not None and last is not None:
+        for index in range(first - 1, -1, -1):
+            if start - 1 >= 0 and text[start - 1] == quote[index]:
+                start -= 1
+            else:
+                break
+        for index in range(last + 1, len(quote)):
+            if end < len(text) and text[end] == quote[index]:
+                end += 1
+            else:
+                break
     return start, end, "normalized"
 
 
@@ -114,8 +133,10 @@ def match_quote(quote: str, item: dict) -> Optional[dict]:
     start, end, match = span
     actual = item["sent_text"][start:end]
     original = _inverse_redactions(actual, item)
-    if original not in str(item.get("original_text") or ""):
-        original = actual
+    original_text = str(item.get("original_text") or "")
+    if original_text and original not in original_text:
+        # 无法逆映射回本地原文的引文不能标记 verified
+        return None
     return {"quote": original, "match": match, "sent_quote": actual,
             "sent_span": [start, end]}
 

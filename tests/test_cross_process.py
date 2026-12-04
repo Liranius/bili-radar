@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import os
 import shutil
@@ -355,7 +356,7 @@ def test_cross_process_duplicate_substring_positions():
         data["highlights"] = [
             {"claim_type": "title_claim", "evidence_source": "title",
              "verification": "verified", "evidence_id": title_item["id"],
-             "quote": "王｜新手教程", "type": "insight", "strength": 3, "why": "普通文字"},
+             "quote": "[UP短1]", "type": "insight", "strength": 3, "why": "占位符边界"},
             {"claim_type": "transcript_observation", "evidence_source": "transcript",
              "verification": "verified", "evidence_id": transcript_item["id"],
              "quote": "王｜新手教程",
@@ -367,7 +368,7 @@ def test_cross_process_duplicate_substring_positions():
         data["hook"] = {
             "claim_type": "transcript_observation", "evidence_source": "transcript",
             "verification": "verified", "evidence_id": transcript_item["id"],
-            "quote": "[UP短1]｜新手教程",
+            "quote": "[UP短1]｜新手教 程",
             "time_anchor": {"page": transcript_item["page"],
                             "start_s": transcript_item["start_s"],
                             "end_s": transcript_item["end_s"]},
@@ -378,11 +379,11 @@ def test_cross_process_duplicate_substring_positions():
         collected = _run("analyze", "--run-dir", str(run.path), "--collect")
         assert collected.returncode == 0, collected.stdout + collected.stderr
         assert "单条引文失败 0 条" in collected.stdout
-        assert _run("report", "--run-dir", str(run.path), "--format", "md,jsonl").returncode == 0
+        assert _run("report", "--run-dir", str(run.path), "--format", "md,csv,jsonl").returncode == 0
         jsonl = [json.loads(line) for line in
                  (run.path / "analysis.jsonl").read_text(encoding="utf-8").splitlines() if line]
         record = jsonl[0]
-        assert record["highlights"][0]["quote"] == "王｜新手教程"
+        assert record["highlights"][0]["quote"] == "[UP短1]"
         assert record["highlights"][1]["quote"] == "王｜新手教程"
         assert record["hook"]["quote"] == "[UP短1]｜新手教程"
         report = (run.path / "report.md").read_text(encoding="utf-8")
@@ -390,8 +391,14 @@ def test_cross_process_duplicate_substring_positions():
                 for line in report.splitlines() if line.startswith(f"| {BV} |")]
         assert any(cells[2] == "hook" and cells[5] == "[UP短1]｜新手教程"
                    for cells in rows if len(cells) >= 7)
+        assert any(cells[2] == "title_claim" and cells[5] == "[UP短1]"
+                   for cells in rows if len(cells) >= 7)
         assert any(cells[2] == "transcript_observation" and cells[5] == "王｜新手教程"
                    for cells in rows if len(cells) >= 7)
+        assert "A3 结构校验：**1/1**" in report
+        with (run.path / "acceptance.csv").open(encoding="utf-8-sig", newline="") as handle:
+            acceptance = list(csv.DictReader(handle))
+        assert acceptance[0]["schema_valid"] == "True"
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

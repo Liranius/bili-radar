@@ -306,29 +306,20 @@ def _num(value: Any) -> str:
         return str(value or "")
 
 
-def _apply_display_quotes(analysis: dict) -> None:
-    """用 collect 保存的实际命中脱敏引文替换展示引文；正式分析文件不变。"""
-
-    display = (analysis.get("provenance") or {}).get("display_quotes") or {}
-    hook = analysis.get("hook")
-    hook_entry = display.get("hook") or {}
-    if isinstance(hook, dict) and hook_entry.get("display_quote"):
-        hook["display_quote"] = hook_entry["display_quote"]
-    for index, claim in enumerate(analysis.get("highlights") or []):
-        entry = display.get(f"highlights[{index}]") or {}
-        if entry.get("display_quote"):
-            claim["display_quote"] = entry["display_quote"]
+def _saved_display_quote(analysis: dict, path: str) -> str:
+    return str(((analysis.get("provenance") or {}).get("display_quotes") or {})
+               .get(path, {}).get("display_quote") or "")
 
 
-def _display_quote(claim: dict, item: dict | None) -> str:
+def _display_quote(claim: dict, item: dict | None, display_quote: str = "") -> str:
     """把正式分析里的原始引文映射回脱敏展示文本。
 
     先按证据的 original_text 定位引文区间，再只替换与该区间相交的昵称/URL
     出现位置；不能用全局原字替换，否则普通同字会被误伤，部分引文也会漏脱敏。
     """
 
-    if claim.get("display_quote"):
-        return str(claim["display_quote"])
+    if display_quote:
+        return display_quote
     quote = str(claim.get("quote") or "")
     if not item:
         return quote
@@ -385,6 +376,7 @@ def _sanitize_export(analysis: dict, items: dict[str, dict]) -> dict:
     """导出前统一脱敏：作者移除，标题/分区/标签/why/传播假设按证据规则替换。"""
 
     display = copy.deepcopy(analysis)
+    saved_display = copy.deepcopy((analysis.get("provenance") or {}).get("display_quotes") or {})
     provenance = display.get("provenance")
     if isinstance(provenance, dict):
         # display_quotes 里保留了原始引文用于回查，导出前必须移除
@@ -398,13 +390,17 @@ def _sanitize_export(analysis: dict, items: dict[str, dict]) -> dict:
         meta["tags"] = [redact_text(str(tag))[0] for tag in meta["tags"]]
     if meta:
         display["meta"] = meta
-    for claim in display.get("highlights") or []:
-        claim["quote"] = _display_quote(claim, items.get(str(claim.get("evidence_id"))))
+    for index, claim in enumerate(display.get("highlights") or []):
+        claim["quote"] = _display_quote(
+            claim, items.get(str(claim.get("evidence_id"))),
+            str((saved_display.get(f"highlights[{index}]") or {}).get("display_quote") or ""))
         if isinstance(claim.get("why"), str):
             claim["why"] = redact_text(claim["why"])[0]
     hook = display.get("hook")
     if isinstance(hook, dict):
-        hook["quote"] = _display_quote(hook, items.get(str(hook.get("evidence_id"))))
+        hook["quote"] = _display_quote(
+            hook, items.get(str(hook.get("evidence_id"))),
+            str((saved_display.get("hook") or {}).get("display_quote") or ""))
         if isinstance(hook.get("why"), str):
             hook["why"] = redact_text(hook["why"])[0]
     virality = display.get("virality") or {}
@@ -429,7 +425,6 @@ def _load(run: Run) -> dict:
         except (OSError, ValueError):
             continue
         if isinstance(data, dict) and data.get("bvid"):
-            _apply_display_quotes(data)
             analyses.append(data)
     rejected = []
     if (run.path / "rejected").exists():
@@ -545,11 +540,14 @@ def build_stats(run: Run) -> dict:
                 "evidence_source": hook.get("evidence_source"),
                 "time": (f'P{hook_anchor.get("page")} {hook_anchor.get("start_s")}–'
                          f'{hook_anchor.get("end_s")}s' if hook_anchor else ""),
-                "quote": _display_quote(hook, items.get(str(hook.get("evidence_id")))),
+                "quote": _display_quote(hook, items.get(str(hook.get("evidence_id"))),
+                                        _saved_display_quote(analysis, "hook")),
                 "match": hook.get("match", ""),
                 "why": hook.get("why", ""),
             })
-        for claim in verified:
+        for index, claim in enumerate(analysis.get("highlights") or []):
+            if claim.get("verification") != "verified":
+                continue
             claim_types[str(claim.get("claim_type"))] += 1
             sources[str(claim.get("evidence_source"))] += 1
             anchor = claim.get("time_anchor") or {}
@@ -560,7 +558,8 @@ def build_stats(run: Run) -> dict:
                 "evidence_source": claim.get("evidence_source"),
                 "time": (f'P{anchor.get("page")} {anchor.get("start_s")}–{anchor.get("end_s")}s'
                          if anchor else ""),
-                "quote": _display_quote(claim, items.get(str(claim.get("evidence_id")))),
+                "quote": _display_quote(claim, items.get(str(claim.get("evidence_id"))),
+                                        _saved_display_quote(analysis, f"highlights[{index}]")),
                 "match": claim.get("match", ""),
                 "why": claim.get("why", ""),
             })

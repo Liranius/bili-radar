@@ -332,6 +332,11 @@ def _sanitize_export(analysis: dict, items: dict[str, dict]) -> dict:
         claim["quote"] = _display_quote(claim, items.get(str(claim.get("evidence_id"))))
         if isinstance(claim.get("why"), str):
             claim["why"] = redact_text(claim["why"])[0]
+    hook = display.get("hook")
+    if isinstance(hook, dict):
+        hook["quote"] = _display_quote(hook, items.get(str(hook.get("evidence_id"))))
+        if isinstance(hook.get("why"), str):
+            hook["why"] = redact_text(hook["why"])[0]
     virality = display.get("virality") or {}
     for key in ("title_formula", "audience", "share_reason", "cover_text"):
         if isinstance(virality.get(key), str):

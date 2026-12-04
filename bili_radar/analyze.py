@@ -308,9 +308,10 @@ def _verify_local_quote(claim: dict, item: dict, transcript: dict) -> tuple[bool
     segments.sort(key=lambda segment: segment["start"])
     if abs(segments[0]["start"] - start) > 0.05 or abs(segments[-1]["end"] - end) > 0.05:
         return False, "当前文稿没有该时间区间的片段"
+    # claim.quote 已在 match_quote 中逆映射为原始文本；这里必须对本地原稿比对，
+    # 不能再套一次脱敏映射，否则脱敏引文会被误删。
     joined = " ".join(segment["text"] for segment in segments)
-    visible = _apply_redactions(joined, item.get("redactions") or [])
-    if str(claim.get("quote") or "") not in visible:
+    if str(claim.get("quote") or "") not in joined:
         return False, "引文不在当前本地该时间区间的原句里"
     return True, ""
 

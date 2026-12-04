@@ -531,6 +531,29 @@ def test_short_name_rule_is_explicit():
     assert short_name_warnings()
 
 
+def test_ranking_rejects_null_or_empty_view_and_infinite_duration():
+    bad = [
+        {"bvid": "BV1000000007", "title": "空播放", "duration": 60, "stat": {"view": None}},
+        {"bvid": "BV1000000008", "title": "空字符串", "duration": 60, "stat": {"view": ""}},
+        {"bvid": "BV1000000009", "title": "无穷时长", "duration": float("inf"),
+         "stat": {"view": 1}},
+    ]
+    result = discover_ranking(FakeClient(_payload(bad)), RankingOptions(rid=0, limit=10))
+    assert result["coverage"]["candidate_count"] == 0
+    assert result["coverage"]["rejected"] == {"invalid_stat": 2, "duration_missing": 1}
+
+
+def test_short_name_identity_context_is_redacted():
+    from bili_radar.evidence import redact_text, register_known_names, reset_known_names
+
+    reset_known_names()
+    register_known_names(["鹳"])
+    sent, redactions = redact_text("UP主：鹳｜新手教程，鹳鸟飞过")
+    assert "UP主：鹳" not in sent
+    assert "鹳鸟飞过" in sent
+    assert any(redaction["original"] == "鹳" for redaction in redactions)
+
+
 def test_stopped_run_cannot_enter_fetch(monkeypatch):
     root = ROOT / "data" / "_test_ranking_stopped"
     shutil.rmtree(root, ignore_errors=True)

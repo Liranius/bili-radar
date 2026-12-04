@@ -103,6 +103,21 @@ def redact_text(text: str) -> tuple[str, list[dict]]:
             token = f"[UP{index}]"
             sent = sent.replace(name, token)
             redactions.append({"original": name, "sent": token})
+
+    # 单字昵称不做全文替换，但在明确身份语境（UP主/作者/UP/By）下必须脱敏
+    for index, name in enumerate(sorted(_SHORT_NAMES), start=1):
+        if not name:
+            continue
+        pattern = re.compile(rf"(?i)((?:up主|up|作者|by)\s*[：:]\s*){re.escape(name)}")
+        if not pattern.search(sent):
+            continue
+        token = f"[UP短{index}]"
+
+        def replace_identity(match: re.Match, token: str = token, name: str = name) -> str:
+            redactions.append({"original": name, "sent": token})
+            return match.group(1) + token
+
+        sent = pattern.sub(replace_identity, sent)
     return sent, redactions
 
 

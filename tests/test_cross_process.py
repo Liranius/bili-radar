@@ -65,6 +65,15 @@ def _analysis_from_evidence(run: Run) -> dict:
                          "end_s": transcript["end_s"]},
          "type": "insight", "strength": 3, "why": "口播"},
     ]
+    data["hook"] = {
+        "claim_type": "transcript_observation", "evidence_source": "transcript",
+        "verification": "verified", "evidence_id": transcript["id"],
+        "quote": transcript["sent_text"],
+        "time_anchor": {"page": transcript["page"], "start_s": transcript["start_s"],
+                        "end_s": transcript["end_s"]},
+        "type": ["story"], "why": "脱敏口播开场",
+    }
+    data["scores"]["hook"] = 7
     return data
 
 
@@ -89,9 +98,23 @@ def test_cross_process_redaction_and_collect():
         collected = _run("analyze", "--run-dir", str(run.path), "--collect")
         assert collected.returncode == 0, collected.stdout + collected.stderr
         assert "通过 1 条" in collected.stdout
+        assert "单条引文失败 0 条" in collected.stdout
+        analysis = json.loads((run.path / "analysis" / f"{BV}.json").read_text(encoding="utf-8"))
+        transcript_claim = next(claim for claim in analysis["highlights"]
+                                if claim["claim_type"] == "transcript_observation")
+        assert transcript_claim["quote"] == "大家好我是测试昵称甲乙丙，@张三 也在，今天聊 AI。"
+        assert transcript_claim["time_anchor"] == {"page": 1, "start_s": 0.0, "end_s": 5.0}
+        assert analysis["hook"]["quote"] == transcript_claim["quote"]
+        assert analysis["hook"]["verification"] == "verified"
 
         reported = _run("report", "--run-dir", str(run.path), "--format", "md,csv,jsonl")
         assert reported.returncode == 0, reported.stdout + reported.stderr
+        report = (run.path / "report.md").read_text(encoding="utf-8")
+        assert "A4 非标题证据：**1/2**" in report
+        jsonl = [json.loads(line) for line in
+                 (run.path / "analysis.jsonl").read_text(encoding="utf-8").splitlines() if line]
+        assert any(claim["claim_type"] == "transcript_observation"
+                   for claim in jsonl[0]["highlights"])
         for relative in ("report.md", "summary.csv", "analysis.jsonl", "events.jsonl"):
             text = (run.path / relative).read_text(encoding="utf-8")
             for name in ("测试昵称甲乙丙", "李四", "张三"):
@@ -106,6 +129,51 @@ def test_cross_process_redaction_and_collect():
         assert "整份拒绝 1 条" in stale.stdout
         rejected = json.loads((run.path / "rejected" / f"{BV}.json").read_text(encoding="utf-8"))
         assert any(issue["path"] == "$.evidence" for issue in rejected["issues"])
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_cross_process_transcript_only_claim_survives():
+    root = ROOT / "data" / "_test_cross_process_transcript_only"
+    shutil.rmtree(root, ignore_errors=True)
+    try:
+        run = _make_transcript_run(root)
+        payload = json.loads((run.path / "videos.json").read_text(encoding="utf-8"))
+        payload["videos"] = [video for video in payload["videos"] if video["bvid"] == BV]
+        run.write_json("videos.json", payload)
+        assert _run("analyze", "--run-dir", str(run.path), "--emit-jobs").returncode == 0
+        data = _analysis_from_evidence(run)
+        transcript_claim = next(claim for claim in data["highlights"]
+                                if claim["claim_type"] == "transcript_observation")
+        data["highlights"] = [transcript_claim]
+        data["hook"] = None
+        run.write_json(f"analysis/out/{BV}.json", data)
+        collected = _run("analyze", "--run-dir", str(run.path), "--collect")
+        assert collected.returncode == 0, collected.stdout + collected.stderr
+        assert "通过 1 条" in collected.stdout
+        assert "单条引文失败 0 条" in collected.stdout
+        assert _run("report", "--run-dir", str(run.path), "--format", "md,jsonl").returncode == 0
+        report = (run.path / "report.md").read_text(encoding="utf-8")
+        assert "A4 非标题证据：**1/1**" in report
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_cross_process_short_name_identity_context():
+    root = ROOT / "data" / "_test_cross_process_short"
+    shutil.rmtree(root, ignore_errors=True)
+    try:
+        run = Run.create(root / "runs", "短名", {})
+        run.write_json("videos.json", {"query": {"keyword": "AI"}, "videos": [
+            {"bvid": BV, "title": "UP主：鹳｜新手教程", "author": "鹳",
+             "duration_s": 60, "play": 100, "like": 10, "tags": [], "partition": "测试"}]})
+        assert _run("analyze", "--run-dir", str(run.path), "--emit-jobs").returncode == 0
+        job = (run.path / "analysis" / "jobs" / f"{BV}.final.md").read_text(encoding="utf-8")
+        evidence = json.loads((run.path / "evidence" / f"{BV}.json").read_text(encoding="utf-8"))
+        assert "UP主：鹳" not in job
+        assert "UP主：鹳" not in evidence["items"][0]["sent_text"]
+        assert any(redaction.get("original") == "鹳"
+                   for item in evidence["items"] for redaction in item.get("redactions") or [])
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

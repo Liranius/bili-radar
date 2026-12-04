@@ -70,7 +70,10 @@ def parse_duration(value: Any) -> int:
     if value is None:
         return 0
     if isinstance(value, (int, float)):
-        return int(value)
+        try:
+            return int(value)
+        except (OverflowError, ValueError):
+            return 0
     text = str(value).strip()
     if not text:
         return 0
@@ -452,6 +455,10 @@ def discover_ranking(client, options: RankingOptions, log=None) -> dict:
         stat = item.get("stat")
         if not isinstance(stat, dict) or "view" not in stat:
             rejected["stat_missing"] += 1
+            continue
+        view = stat.get("view")
+        if view in (None, "") or not _safe_int(view)[1]:
+            rejected["invalid_stat"] += 1
             continue
         bad_stats = [key for key in ("view", "like", "coin", "favorite", "share", "reply", "danmaku")
                      if key in stat and not _safe_int(stat[key])[1]]

@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from bili_radar.http import ApiError, BlockedStop, BiliClient, BudgetExceeded
-from bili_radar.limits import DailyBudgetExceeded, LimitStore
+from bili_radar.limits import DailyBudgetExceeded, LimitStore, StopSignal
 from bili_radar.log import EventLog
 
 ENDPOINT = "/x/web-interface/ranking/v2"
@@ -53,7 +53,7 @@ def summarize(rid: int, client: BiliClient, endpoint: str = ENDPOINT) -> dict:
                                   else {"rid": rid, "day": 3},
                                   referer="https://www.bilibili.com/v/popular/rank/all",
                                   cache_ttl=0)
-    except (BlockedStop, DailyBudgetExceeded) as exc:
+    except StopSignal:
         raise
     except BudgetExceeded:
         raise
@@ -113,7 +113,7 @@ def main() -> int:
         for rid in (0, 4, 999999):
             try:
                 probe = summarize(rid, client)
-            except (BlockedStop, DailyBudgetExceeded) as exc:
+            except StopSignal as exc:
                 probes.append({"rid": rid, "ok": False, "error": str(exc),
                                "stopped": True})
                 blocked = True
@@ -141,7 +141,7 @@ def main() -> int:
                     legacy_ids = [row["bvid"] for row in legacy["top10"]]
                     comparison["top10_overlap"] = len(set(v2_ids) & set(legacy_ids))
                     comparison["top10_same_order"] = v2_ids == legacy_ids
-            except (BlockedStop, DailyBudgetExceeded, BudgetExceeded) as exc:
+            except (StopSignal, BudgetExceeded) as exc:
                 comparison = {"error": str(exc)}
                 blocked = True
 

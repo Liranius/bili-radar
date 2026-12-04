@@ -196,10 +196,19 @@ def test_collect_accepts_title_only_and_danmaku():
     root = ROOT / "data" / "_test_analyze_ok"
     run = make_run(root)
     try:
+        evidence = run.read_json(f"evidence/{BV}.json")
+        full_items = evidence["items"]
+        # 仅有标题时 evidence_level=metadata_only；一旦有弹幕/评论必须是 comments
+        evidence["items"] = [item for item in full_items if item["source"] == "title"]
+        run.write_json(f"evidence/{BV}.json", evidence)
+        run.write_text(f"analysis/jobs/{BV}.final.md", job_text(evidence["items"]))
         put_vector(run, "title-only.json")
         assert collect(run)["accepted"] == 1
         assert run.read_json(f"analysis/{BV}.json")["highlights"][0]["claim_type"] == "title_claim"
 
+        evidence["items"] = full_items
+        run.write_json(f"evidence/{BV}.json", evidence)
+        run.write_text(f"analysis/jobs/{BV}.final.md", job_text(full_items))
         put_vector(run, "danmaku-8s.json")
         assert collect(run)["accepted"] == 1
         assert run.read_json(f"analysis/{BV}.json")["highlights"][0]["claim_type"] == "audience_reaction"
@@ -527,7 +536,7 @@ def test_cli_complete_flow_a6_passes_with_agent_wait(monkeypatch):
         analysis = {
             "bvid": bvid,
             "meta": {"title": "测试视频", "author": "up", "duration_s": 300},
-            "evidence_level": "comments",
+            "evidence_level": "metadata_only",
             "structure": [], "hook": None,
             "highlights": [{
                 "claim_type": "title_claim", "evidence_source": "title",

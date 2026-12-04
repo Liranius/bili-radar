@@ -120,6 +120,12 @@ def test_cli_hot_writes_snapshot_and_contract(monkeypatch):
         snapshot = json.loads(snapshots[0].read_text(encoding="utf-8"))
         assert snapshot["rid"] == 0
         assert snapshot["items"][0]["bvid"] == "BVA"
+        assert snapshot["snapshot_id"] == payload["query"]["snapshot_id"]
+        assert snapshot["returned"] == 2
+        assert snapshot["filter_rules"] == "ranking-v1"
+        stage = json.loads((runs[0] / "manifest.json").read_text(encoding="utf-8"))["stages"]["discover"]
+        assert stage["snapshot_id"] == payload["query"]["snapshot_id"]
+        assert stage["filter_rules"] == "ranking-v1"
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
@@ -173,6 +179,53 @@ def test_ranking_all_filtered_is_zero_candidates():
     assert coverage["value"] == "complete"
 
 
+def test_wrong_material_level_is_rejected():
+    from bili_radar.analyze import validate_analysis
+
+    data = json.loads((ROOT / "schemas/vectors/title-only.json").read_text(encoding="utf-8"))
+    data["bvid"] = "BV1000000001"
+    evidence = {"bvid": "BV1000000001", "items": [
+        {"id": "E0", "source": "title", "sent_text": data["meta"]["title"],
+         "original_text": data["meta"]["title"], "redactions": []},
+        {"id": "E1", "source": "danmaku", "sent_text": "弹幕", "original_text": "弹幕",
+         "redactions": [], "time_s": 1.0, "page": 1},
+    ], "stats": {}}
+    video = {"bvid": "BV1000000001", "title": data["meta"]["title"], "duration_s": 300}
+    normalized, issues = validate_analysis(data, video, evidence, {})
+    assert normalized is None
+    assert issues[0]["path"] == "$.evidence_level"
+
+
+def test_expected_evidence_levels_by_material():
+    from bili_radar.analyze import _expected_levels
+
+    assert _expected_levels({}, {"items": [{"source": "title"}]}) == {"metadata_only"}
+    assert _expected_levels({}, {"items": [{"source": "title"}, {"source": "danmaku"}]}) == {"comments"}
+    transcript = {"source": "asr", "status": "ok", "chars": 1,
+                  "pages": [{"page": 1, "source": "asr", "duration_s": 1.0}],
+                  "segments": [{"page": 1, "start": 0.0, "end": 1.0, "text": "字" * 200}]}
+    assert _expected_levels(transcript, {"items": []}) == {"transcript"}
+
+
+def test_report_empty_sample_a4_a8_undetermined():
+    root = ROOT / "data" / "_test_ranking_report_empty"
+    shutil.rmtree(root, ignore_errors=True)
+    try:
+        run = Run.create(root / "runs", "排行榜", {})
+        run.write_json("videos.json", {
+            "query": {"source": "ranking", "rid": 0, "snapshot_at": "2026-12-04T19:00:00+0800"},
+            "coverage": {"mode": "ranking", "value": "empty", "returned": 0,
+                         "candidate_count": 0, "selected_count": 0, "stop_reason": "empty"},
+            "videos": [],
+        })
+        assert cli_main(["report", "--run-dir", str(run.path), "--format", "md"]) == 0
+        report = (run.path / "report.md").read_text(encoding="utf-8")
+        assert "A4 非标题证据：**无样本，无法判定**" in report
+        assert "A8 文稿覆盖：**无样本，无法判定**" in report
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 def test_cli_hot_empty_exit_zero(monkeypatch):
     root = ROOT / "data" / "_test_ranking_cli_empty"
     shutil.rmtree(root, ignore_errors=True)
@@ -191,19 +244,23 @@ def test_report_ranking_header_and_denominators():
     shutil.rmtree(root, ignore_errors=True)
     try:
         run = Run.create(root / "runs", "排行榜", {})
+        videos = [{"bvid": f"BV{index:010d}", "title": f"视频{index}", "rank": index,
+                   "duration_s": 100, "play": 100, "partition": "测试"}
+                  for index in range(1, 8)]
         run.write_json("videos.json", {
             "query": {"source": "ranking", "rid": 0, "partition_name": None,
                       "snapshot_at": "2026-12-04T19:00:00+0800"},
             "coverage": {"mode": "ranking", "value": "complete", "returned": 100,
                          "candidate_count": 94, "selected_count": 7,
                          "stop_reason": "limit_reached"},
-            "videos": [],
+            "videos": videos,
         })
         assert cli_main(["report", "--run-dir", str(run.path), "--format", "md"]) == 0
         report = (run.path / "report.md").read_text(encoding="utf-8")
         assert "排行榜快照" in report
         assert "返回 100 条" in report and "入选 7 条" in report
         assert "关键词：**" not in report
+        assert "视频 7 条" in report and "任务书 0 份" in report
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
@@ -252,6 +309,154 @@ def test_reanalysis_archives_old_batch():
         shutil.rmtree(root, ignore_errors=True)
 
 
+def _mini_collect(root: Path, batch: str, quote: str = "测试标题") -> Run:
+    run = Run.create(root / "runs", "测试", {})
+    title = "测试标题"
+    run.write_json("videos.json", {"query": {"keyword": "AI"}, "videos": [
+        {"bvid": "BV1000000001", "title": title, "author": "up", "duration_s": 100}]})
+    run.write_json("evidence/BV1000000001.json", {
+        "bvid": "BV1000000001", "items": [{"id": "E0", "source": "title", "sent_text": title,
+                                  "original_text": title, "original_span": [0, len(title)],
+                                  "redactions": []}], "stats": {}})
+    run.write_text("analysis/jobs/BV1000000001.final.md",
+                   "## 输出契约\n\n- [E0] source=title | " + title + "\n")
+    vector = json.loads((ROOT / "schemas/vectors/title-only.json").read_text(encoding="utf-8"))
+    vector["bvid"] = "BV1000000001"
+    vector["meta"]["title"] = title
+    vector["highlights"][0]["quote"] = quote
+    run.write_json("analysis/out/BV1000000001.json", vector)
+    run.record_execution("analyze_jobs", 0.1, success=True, batch=batch)
+    return run
+
+
+def test_collect_archives_old_analysis_on_success_and_failure():
+    root = ROOT / "data" / "_test_ranking_reanalysis"
+    shutil.rmtree(root, ignore_errors=True)
+    try:
+        run = _mini_collect(root, "batch-1")
+        assert cli_main(["analyze", "--run-dir", str(run.path), "--collect"]) == 0
+        old_bytes = (run.path / "analysis" / "BV1000000001.json").read_bytes()
+
+        # 通过 → 通过：归档旧文件，新分析关联旧批次
+        run.write_json("analysis/out/BV1000000001.json",
+                       json.loads((run.path / "analysis" / "BV1000000001.json").read_text(encoding="utf-8")))
+        run.record_execution("analyze_jobs", 0.1, success=True, batch="batch-2")
+        assert cli_main(["analyze", "--run-dir", str(run.path), "--collect"]) == 0
+        history = json.loads((run.path / "analysis" / "history.json").read_text(encoding="utf-8"))
+        entry = history["BV1000000001"][-1]
+        assert entry["reanalyzed_from"] == "batch-1"
+        assert entry["outcome"] == "accepted"
+        archived = next((run.path / "analysis" / "history").rglob("BV1000000001.json"))
+        assert archived.read_bytes() == old_bytes
+        new = json.loads((run.path / "analysis" / "BV1000000001.json").read_text(encoding="utf-8"))
+        assert new["provenance"]["reanalyzed_from"] == "batch-1"
+
+        # 通过 → 拒绝：旧归档仍在，当前报告不应再有通过的旧分析
+        bad = json.loads((run.path / "analysis" / "BV1000000001.json").read_text(encoding="utf-8"))
+        bad["highlights"][0]["quote"] = "完全错误的引文"
+        run.write_json("analysis/out/BV1000000001.json", bad)
+        run.record_execution("analyze_jobs", 0.1, success=True, batch="batch-3")
+        assert cli_main(["analyze", "--run-dir", str(run.path), "--collect"]) == 0
+        assert not (run.path / "analysis" / "BV1000000001.json").exists()
+        assert (run.path / "insufficient" / "BV1000000001.json").exists()
+        history = json.loads((run.path / "analysis" / "history.json").read_text(encoding="utf-8"))
+        assert history["BV1000000001"][-1]["outcome"] == "insufficient"
+        assert archived.read_bytes() == old_bytes
+        assert cli_main(["report", "--run-dir", str(run.path), "--format", "md,jsonl"]) == 0
+        report = (run.path / "report.md").read_text(encoding="utf-8")
+        assert "通过 0 份" in report and "素材不足 1" in report
+        assert (run.path / "analysis.jsonl").read_text(encoding="utf-8").strip() == ""
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_transcribe_source_run_rejects_stopped_source(monkeypatch):
+    root = ROOT / "data" / "_test_ranking_stopped_source"
+    shutil.rmtree(root, ignore_errors=True)
+    try:
+        source = Run.create(root / "runs", "停", {})
+        source.write_json("videos.json", {"videos": []})
+        source.write_json("discovery/stopped.json", {"reason": "blocked"})
+        monkeypatch.setattr("bili_radar.cli._make_client",
+                            lambda args, log: (_ for _ in ()).throw(AssertionError("不应初始化客户端")))
+        runs_before = len(list((root / "runs").iterdir()))
+        assert cli_main(["transcribe", "--source-run", str(source.path),
+                         "--runs-dir", str(root / "runs"), "--min-interval", "0"]) == 2
+        assert len(list((root / "runs").iterdir())) == runs_before
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_ranking_budget_writes_stopped_marker(monkeypatch):
+    root = ROOT / "data" / "_test_ranking_budget"
+    shutil.rmtree(root, ignore_errors=True)
+    try:
+        assert _run_cli(monkeypatch, root, FakeClient(error=BudgetExceeded("上限")), "--hot") == 2
+        run = list((root / "runs").iterdir())[0]
+        assert (run / "discovery" / "stopped.json").exists()
+        assert not (run / "videos.json").exists()
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_snapshot_id_changes_with_stats_same_second(monkeypatch):
+    fixed = "2026-12-04T19:00:00+0800"
+    monkeypatch.setattr("bili_radar.discover.time.strftime", lambda *args: fixed)
+    first = discover_ranking(FakeClient(_payload([_item("BVA", play=100)])),
+                             RankingOptions(rid=0, limit=10))
+    second = discover_ranking(FakeClient(_payload([_item("BVA", play=200)])),
+                              RankingOptions(rid=0, limit=10))
+    assert first["ranking"]["ranking_hash"] == second["ranking"]["ranking_hash"]
+    assert first["query"]["snapshot_id"] != second["query"]["snapshot_id"]
+
+
+def test_ranking_rejects_invalid_titles_durations_stats():
+    result = discover_ranking(FakeClient(_payload([
+        _item("BVB", duration=0), _item("BVC", duration=0),
+        {"bvid": "BVD", "title": "", "duration": 60, "stat": {"view": 1}},
+        {"bvid": "BVE", "title": "标题", "duration": 60, "stat": {"view": "--"}},
+    ])), RankingOptions(rid=0, limit=10))
+    coverage = result["coverage"]
+    assert coverage["candidate_count"] == 0
+    assert coverage["rejected"] == {"duration_missing": 2, "title_missing": 1,
+                                    "invalid_stat": 1}
+    assert coverage["returned"] == (coverage["candidate_count"]
+                                    + sum(coverage["rejected"].values())
+                                    + coverage["duplicates"])
+
+
+def test_known_up_name_is_redacted_from_job_and_exports():
+    root = ROOT / "data" / "_test_ranking_redaction"
+    shutil.rmtree(root, ignore_errors=True)
+    try:
+        run = Run.create(root / "runs", "测试", {})
+        name = "测试昵称甲乙丙"
+        title = f"【{name}】视频样本 D3A64"
+        run.write_json("videos.json", {"query": {"keyword": "AI"}, "videos": [
+            {"bvid": "BV1000000001", "title": title, "author": name, "duration_s": 300,
+             "play": 100, "like": 10, "partition": "测试"}]})
+        assert cli_main(["analyze", "--run-dir", str(run.path), "--emit-jobs"]) == 0
+        job = (run.path / "analysis" / "jobs" / "BV1000000001.final.md").read_text(encoding="utf-8")
+        evidence = json.loads((run.path / "evidence" / "BV1000000001.json").read_text(encoding="utf-8"))
+        title_item = next(item for item in evidence["items"] if item["source"] == "title")
+        assert name not in job
+        assert name not in title_item["sent_text"]
+        assert any(redaction["original"] == name for redaction in title_item["redactions"])
+
+        vector = json.loads((ROOT / "schemas/vectors/title-only.json").read_text(encoding="utf-8"))
+        vector["bvid"] = "BV1000000001"
+        vector["meta"]["title"] = title
+        vector["highlights"][0]["quote"] = title_item["sent_text"]
+        run.write_json("analysis/out/BV1000000001.json", vector)
+        assert cli_main(["analyze", "--run-dir", str(run.path), "--collect"]) == 0
+        assert cli_main(["report", "--run-dir", str(run.path), "--format", "md,csv,jsonl"]) == 0
+        for relative in ("report.md", "summary.csv", "analysis.jsonl", "events.jsonl"):
+            text = (run.path / relative).read_text(encoding="utf-8")
+            assert name not in text, relative
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 def test_stopped_run_cannot_enter_fetch(monkeypatch):
     root = ROOT / "data" / "_test_ranking_stopped"
     shutil.rmtree(root, ignore_errors=True)
@@ -264,5 +469,7 @@ def test_stopped_run_cannot_enter_fetch(monkeypatch):
         monkeypatch.setattr("bili_radar.cli._make_client",
                             lambda args, log: (_ for _ in ()).throw(AssertionError("不应创建客户端")))
         assert cli_main(["fetch", "--run-dir", str(run), "--min-interval", "0"]) == 2
+        assert cli_main(["report", "--run-dir", str(run), "--format", "md"]) == 2
+        assert cli_main(["analyze", "--run-dir", str(run), "--collect"]) == 2
     finally:
         shutil.rmtree(root, ignore_errors=True)

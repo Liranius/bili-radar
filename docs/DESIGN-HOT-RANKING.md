@@ -248,14 +248,25 @@ bili-radar discover --keyword "AI编程" --days 30 --limit 10   # 原行为
 
 - 分区分布（分母：入选数；另列返回数/候选数）；
 - 已有分析统计（证据等级、来源分布、A 系列指标）；
-- 逐条卡片保留平台名次；
+- 逐条卡片保留平台名次；名次跳号时表述为“平台排行榜快照中筛选入选的 N 条”，不称“平台前 N 名”；
 - 不展示 UP 昵称；如需标识用 `UP#<短哈希>` 或省略；
+- 分区榜固定展示“时效性待验证”警告；
+- 展示“榜单业务请求 / 实际总请求（含初始化、重试）”两个口径；
+- 空样本时 A4、A8 均显示“无样本，无法判定”；
 - **暂缓**标签统计和标题高频词（无可靠标签源与分词规则）；
 - 文末固定说明：排行榜快照，不代表全站完整覆盖或趋势。
 
 分布均写明分母：`returned` / `candidate_count` / `selected_count` / `analyzed_count`。
 
 ## 10. 快照与历史可复现
+
+补充实现契约：
+
+- `ranking_hash` 只由“候选 BV + 名次”计算，用于识别榜单成员/顺序变化；
+- `snapshot_id` 还包含来源、rid、采集时间和统计摘要（播放/点赞等），用于唯一标识一次采集；
+- 独立快照文件记录完整 `snapshot_id`、`returned`、`candidate_count`、`filter_rules`；
+- manifest 的 `discover` 阶段记录 `snapshot_id`、`filter_rules`、`business_requests`（榜单业务请求）与 `requests`（含初始化/重试的实际总数）；
+- 重分析归档：collect 在删除旧正式分析前写入 `analysis/history/<安全批次>/<bvid>.json`，记录 `old_sha256`；新分析 provenance 写 `batch` 与 `reanalyzed_from`，`analysis/history.json` 记录 `outcome=accepted/rejected/insufficient`；归档目录不会被当前报告/导出扫描。
 
 每次榜单发现写入：
 

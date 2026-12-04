@@ -18,7 +18,8 @@ from typing import Any, Optional
 from . import schema as schema_lib
 from .asr import effective_metrics, has_transcript, valid_segments
 from .evidence import (build_evidence, reconstructs_transcript, reduce_for_sent_text,
-                       redact_text, refresh_stats, renumber_items, save_evidence)
+                       redact_text, refresh_stats, register_known_names, reset_known_names,
+                       renumber_items, save_evidence)
 from .log import EventLog
 from .run import Run
 
@@ -165,8 +166,13 @@ def _check_claim(claim: dict, items: dict[str, dict],
     return True, "", updated
 
 
-def _expected_levels(transcript: dict) -> set[str]:
-    return {"transcript"} if has_transcript(transcript) else {"comments", "metadata_only"}
+def _expected_levels(transcript: dict, evidence: Optional[dict] = None) -> set[str]:
+    if has_transcript(transcript):
+        return {"transcript"}
+    sources = {str(item.get("source") or "") for item in (evidence or {}).get("items") or []}
+    if sources & {"comment", "danmaku"}:
+        return {"comments"}
+    return {"metadata_only"}
 
 
 def _sent_transcript_ranges(items: dict[str, dict]) -> dict[int, list[tuple[float, float]]]:
@@ -335,8 +341,9 @@ def validate_analysis(data: dict, video: dict, evidence: dict, transcript: dict,
 
     if data.get("evidence_level") == "transcript" and not local_has:
         return None, [{"path": "$.evidence_level", "message": "本地无可用文稿，不能声明 transcript"}]
-    if data.get("evidence_level") not in _expected_levels(transcript):
-        return None, [{"path": "$.evidence_level", "message": f"与本地素材不符（应为 {_expected_levels(transcript)}）"}]
+    if data.get("evidence_level") not in _expected_levels(transcript, evidence):
+        return None, [{"path": "$.evidence_level",
+                       "message": f"与本地素材不符（应为 {_expected_levels(transcript, evidence)}）"}]
 
     if not local_has:
         if data.get("hook") is not None:
@@ -487,6 +494,8 @@ def _transcript_note(transcript: dict) -> str:
 
 def build_job(run: Run, video: dict, evidence: dict, transcript: dict, schema_text: str) -> str:
     bvid = video.get("bvid")
+    reset_known_names()
+    register_known_names([str(video.get("author") or "")])
     safe_title, _ = redact_text(str(video.get("title") or ""))
     safe_partition, _ = redact_text(str(video.get("partition") or ""))
     safe_tags = [redact_text(str(tag))[0] for tag in video.get("tags") or []]
@@ -648,7 +657,8 @@ def _record_reanalysis(run: Run, bvid: str, old: dict, new_batch: str) -> str:
     """归档旧分析并返回 reanalyzed_from；旧批次文件保持不变。"""
 
     old_batch = str((old.get("provenance") or {}).get("batch") or "unknown-old")
-    archive = f"analysis/history/{old_batch}/{bvid}.json"
+    safe_batch = re.sub(r"[^A-Za-z0-9_.-]+", "_", old_batch)[:80] or "unknown-old"
+    archive = f"analysis/history/{safe_batch}/{bvid}.json"
     old_path = run.path / archive
     if not old_path.exists():
         run.write_json(archive, old)
@@ -660,6 +670,7 @@ def _record_reanalysis(run: Run, bvid: str, old: dict, new_batch: str) -> str:
         "reanalyzed_from": old_batch,
         "archived": archive,
         "old_sha256": old_sha,
+        "outcome": "pending",
     })
     run.write_json("analysis/history.json", history)
     return old_batch
@@ -693,7 +704,11 @@ def collect(run: Run, *, log: Optional[EventLog] = None) -> dict:
         if not job_bvids or bvid not in job_bvids:
             skipped_old += 1
             continue
-        # 重新收集时先撤掉该视频的旧结果，避免“通过 + 拒绝”同时留存
+        # 先归档旧正式分析，再撤掉旧结果；新结果被拒绝/不足时仍可追溯
+        old_analysis = run.read_json(f"analysis/{bvid}.json", None)
+        reanalyzed_from = ""
+        if isinstance(old_analysis, dict):
+            reanalyzed_from = _record_reanalysis(run, bvid, old_analysis, jobs_batch)
         for stale in (run.path / "analysis" / f"{bvid}.json", run.path / "rejected" / f"{bvid}.json",
                       run.path / "insufficient" / f"{bvid}.json"):
             if stale.exists():
@@ -782,10 +797,6 @@ def collect(run: Run, *, log: Optional[EventLog] = None) -> dict:
             continue
         claim_failures = _quote_failure_count(issues)
         failed_claims += claim_failures
-        old_analysis = run.read_json(f"analysis/{bvid}.json", None)
-        reanalyzed_from = ""
-        if isinstance(old_analysis, dict):
-            reanalyzed_from = _record_reanalysis(run, bvid, old_analysis, jobs_batch)
         normalized["provenance"] = {
             "backend": "agent",
             "model": "session",
@@ -804,6 +815,22 @@ def collect(run: Run, *, log: Optional[EventLog] = None) -> dict:
         run.write_json(f"analysis/{bvid}.json", normalized)
         accepted.append(bvid)
         log.info("analyze.collected", f"{bvid}: 通过（{len(normalized.get('highlights') or [])} 条结论）")
+    history = run.read_json("analysis/history.json", {}) or {}
+    rejected_bvids = {item["bvid"] for item in rejected}
+    for bvid, entries in history.items():
+        for entry in entries:
+            if entry.get("batch") != jobs_batch or entry.get("outcome") != "pending":
+                continue
+            if bvid in accepted:
+                entry["outcome"] = "accepted"
+            elif bvid in rejected_bvids:
+                entry["outcome"] = "rejected"
+            elif bvid in insufficient:
+                entry["outcome"] = "insufficient"
+            else:
+                entry["outcome"] = "skipped"
+    if history:
+        run.write_json("analysis/history.json", history)
     summary = {"accepted": len(accepted), "rejected": len(rejected),
                "insufficient": len(insufficient), "insufficient_bvids": insufficient,
                "failed_claims": failed_claims, "skipped_old_outputs": skipped_old,

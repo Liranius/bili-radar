@@ -15,7 +15,7 @@ from typing import Any
 from . import schema as schema_lib
 from .analyze import load_schema
 from .asr import MIN_CHARS, MIN_COVERAGE, effective_metrics, transcript_state
-from .evidence import redact_text
+from .evidence import redact_text, register_known_names, reset_known_names
 from .fetch import top_tokens
 from .run import Run
 
@@ -344,6 +344,8 @@ def _sanitize_export(analysis: dict, items: dict[str, dict]) -> dict:
 def _load(run: Run) -> dict:
     payload = run.read_json("videos.json", {}) or {}
     videos = [video for video in payload.get("videos") or [] if video.get("bvid")]
+    reset_known_names()
+    register_known_names([str(video.get("author") or "") for video in videos])
     by_bvid = {str(video["bvid"]): video for video in videos}
     analyses = []
     for path in sorted((run.path / "analysis").glob("*.json")):
@@ -660,6 +662,7 @@ def build_stats(run: Run) -> dict:
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "query": payload.get("query") or {},
         "coverage": coverage,
+        "discover_stage": (manifest.get("stages") or {}).get("discover") or {},
         "counts": {
             "videos": len(videos),
             "attempted": attempted,
@@ -701,7 +704,7 @@ def build_stats(run: Run) -> dict:
 
 def _coverage_label(coverage: dict, total: int) -> str:
     if coverage.get("mode") == "ranking":
-        return f"平台榜单快照中的前 {total}"
+        return f"平台排行榜快照中筛选入选的 {total} 条"
     prefix = "本次查询全量候选中的前" if coverage.get("value") == "complete" else "已取候选中的前"
     return f"{prefix} {total}"
 
@@ -724,6 +727,12 @@ def render_markdown(stats: dict) -> str:
                      f"（{partition}）；快照：{query.get('snapshot_at')}；排序：平台原始名次。")
         lines.append(f"- 数量：返回 {coverage.get('returned')} 条 → 合格候选 "
                      f"{coverage.get('candidate_count')} 条 → 入选 {coverage.get('selected_count')} 条。")
+        stage = stats.get("discover_stage") or {}
+        if stage.get("business_requests") is not None:
+            lines.append(f"- 请求：榜单业务 {stage.get('business_requests')} 次；"
+                         f"实际总请求 {stage.get('requests')} 次（含初始化/重试）。")
+        if query.get("rid") != 0:
+            lines.append("- 注意：分区排行榜时效性待验证，当前结果仅作快照参考。")
     else:
         lines.append(f"- 关键词：**{query.get('keyword')}**；窗口：{query.get('window_begin_iso')} → {query.get('window_end_iso')}。")
     lines.append(f"- 榜单标签：**{_coverage_label(coverage, counts['videos'])}**"
@@ -737,10 +746,12 @@ def render_markdown(stats: dict) -> str:
         a2_needed = (counts["videos"] * 4 + 4) // 5
         a2_status = "达标" if counts["a2"] >= a2_needed else "未达标"
         a2_text = f"{counts['a2']}/{counts['videos']}（{a2_status}，目标 80% = {a2_needed}/{counts['videos']}）"
+    a4_text = ("无样本，无法判定" if counts["videos"] == 0
+               else f"{counts['a4']}/{counts['videos']}")
     lines.append(f"- A1 元数据完整：**{counts['a1']}/{counts['videos']}**；"
                  f"A2 增强信号：**{a2_text}**；"
                  f"A3 结构校验：**{counts['a3_valid']}/{counts['a3_total']}**；"
-                 f"A4 非标题证据：**{counts['a4']}/{counts['videos']}**。")
+                 f"A4 非标题证据：**{a4_text}**。")
     if counts["videos"] == 0:
         a8_text = "无样本，无法判定"
     else:

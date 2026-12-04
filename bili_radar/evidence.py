@@ -17,6 +17,20 @@ TRANSCRIPT_MAX_ITEMS = 6
 HOOK_WINDOW_S = 60.0
 MENTION_RE = re.compile(r"@[\w\u4e00-\u9fa5\-]{1,24}")
 URL_RE = re.compile(r"https?://[^\s，。！？；]+")
+_KNOWN_NAMES: set[str] = set()
+
+
+def register_known_names(names: list[str] | tuple[str, ...] | set[str]) -> None:
+    """登记本文运行已明确知道的 UP 昵称，供正文脱敏使用。"""
+
+    for name in names:
+        text = str(name or "").strip()
+        if len(text) >= 2:
+            _KNOWN_NAMES.add(text)
+
+
+def reset_known_names() -> None:
+    _KNOWN_NAMES.clear()
 MAX_EXCERPT = 120
 MAX_ITEMS = 8
 MAX_RUN_ITEMS = 40
@@ -72,6 +86,12 @@ def redact_text(text: str) -> tuple[str, list[dict]]:
 
     sent = MENTION_RE.sub(replace_mention, text)
     sent = URL_RE.sub(replace_link, sent)
+    # 已明确知道的 UP 昵称即使不带 @，出现在标题/正文里也要脱敏
+    for index, name in enumerate(sorted(_KNOWN_NAMES, key=len, reverse=True), start=1):
+        if name and name in sent:
+            token = f"[UP{index}]"
+            sent = sent.replace(name, token)
+            redactions.append({"original": name, "sent": token})
     return sent, redactions
 
 
@@ -390,6 +410,8 @@ def build_evidence(run: Run, video: dict, *, keyword: Optional[str] = None,
     bvid = str(video.get("bvid") or "")
     payload = run.read_json("videos.json", {}) or {}
     keyword = keyword if keyword is not None else str((payload.get("query") or {}).get("keyword") or "")
+    reset_known_names()
+    register_known_names([str(video.get("author") or "")])
     enrich = run.read_json(f"enrich/{bvid}.json", {}) or {}
 
     items: list[dict] = []

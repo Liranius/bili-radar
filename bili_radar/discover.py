@@ -348,29 +348,45 @@ class RankingOptions:
     })
 
 
+def _safe_int(value: Any, default: int = 0) -> tuple[int, bool]:
+    if value in (None, ""):
+        return default, True
+    try:
+        return int(float(str(value).replace(",", ""))), True
+    except (TypeError, ValueError):
+        return default, False
+
+
 def normalize_ranking_item(item: dict, position: int) -> dict:
     stat = item.get("stat") if isinstance(item.get("stat"), dict) else {}
     owner = item.get("owner") if isinstance(item.get("owner"), dict) else {}
     pic = str(item.get("pic") or "")
     cover = "https:" + pic if pic.startswith("//") else pic
-    pubdate = int(item.get("pubdate") or 0)
+    pubdate, _ = _safe_int(item.get("pubdate"))
+    play, _ = _safe_int(stat.get("view"))
+    like, _ = _safe_int(stat.get("like"))
+    coin, _ = _safe_int(stat.get("coin"))
+    favorite, _ = _safe_int(stat.get("favorite"))
+    share, _ = _safe_int(stat.get("share"))
+    reply, _ = _safe_int(stat.get("reply"))
+    danmaku, _ = _safe_int(stat.get("danmaku"))
     return {
         "bvid": str(item.get("bvid") or ""),
-        "aid": int(item.get("aid") or 0),
-        "cid": int(item.get("cid") or 0),
+        "aid": _safe_int(item.get("aid"))[0],
+        "cid": _safe_int(item.get("cid"))[0],
         "title": clean_text(item.get("title")),
         "author": clean_text(owner.get("name")),
-        "mid": int(owner.get("mid") or 0),
+        "mid": _safe_int(owner.get("mid"))[0],
         "pubdate": pubdate,
         "pubdate_iso": iso_time(pubdate),
         "duration_s": parse_duration(item.get("duration")),
-        "play": int(stat.get("view") or 0),
-        "like": int(stat.get("like") or 0),
-        "coin": int(stat.get("coin") or 0),
-        "favorite": int(stat.get("favorite") or 0),
-        "share": int(stat.get("share") or 0),
-        "reply": int(stat.get("reply") or 0),
-        "danmaku": int(stat.get("danmaku") or 0),
+        "play": play,
+        "like": like,
+        "coin": coin,
+        "favorite": favorite,
+        "share": share,
+        "reply": reply,
+        "danmaku": danmaku,
         "tags": [],
         "partition": clean_text(item.get("tname")),
         "cover_url": cover,
@@ -417,6 +433,23 @@ def discover_ranking(client, options: RankingOptions, log=None) -> dict:
     for position, item in enumerate(items, start=1):
         if not isinstance(item, dict) or not item.get("bvid"):
             rejected["not_video"] += 1
+            continue
+        title = clean_text(item.get("title"))
+        if not title:
+            rejected["title_missing"] += 1
+            continue
+        duration = parse_duration(item.get("duration"))
+        if duration <= 0:
+            rejected["duration_missing"] += 1
+            continue
+        stat = item.get("stat")
+        if not isinstance(stat, dict):
+            rejected["stat_missing"] += 1
+            continue
+        bad_stats = [key for key in ("view", "like", "coin", "favorite", "share", "reply", "danmaku")
+                     if key in stat and not _safe_int(stat[key])[1]]
+        if bad_stats:
+            rejected["invalid_stat"] += 1
             continue
         video = normalize_ranking_item(item, position)
         ok, reason = evaluate_ranking(video, options.filters)
@@ -485,8 +518,11 @@ def discover_ranking(client, options: RankingOptions, log=None) -> dict:
         ],
     }
     snapshot_id = hashlib.sha256(json.dumps(
-        {"rid": options.rid, "at": snapshot_at,
-         "bvid_rank": [[item["bvid"], item["rank"]] for item in candidates]},
+        {"rid": options.rid, "at": snapshot_at, "returned": returned,
+         "items": [[item["bvid"], item["rank"], item["play"], item["like"],
+                    item["coin"], item["favorite"], item["share"], item["reply"],
+                    item["danmaku"], item["duration_s"], item["pubdate"]]
+                   for item in candidates]},
         ensure_ascii=False).encode("utf-8")).hexdigest()
     payload["query"]["snapshot_id"] = snapshot_id
     if log:

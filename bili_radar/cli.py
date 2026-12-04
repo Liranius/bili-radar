@@ -194,6 +194,12 @@ def _write_stopped(run: Run, discovery: dict | None, budget: dict, reason: str, 
         },
     }
     run.write_json("phase0.json", result)
+    run.write_json("discovery/stopped.json", {
+        "reason": reason,
+        "message": message,
+        "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "budget": budget,
+    })
     run.record_stage("phase0", stopped=reason, requests=budget.get("requests"),
                      wall_clock_s=budget.get("wall_clock_s"))
     print(f"× 运行已停止：{reason}（{message}）", file=sys.stderr)
@@ -309,7 +315,8 @@ def _run_discover(args: argparse.Namespace) -> int:
                 _write_ranking_stopped(run, exc.reason, str(exc), _budget(client, started, args))
                 return STOPPED_EXIT
             except BudgetExceeded as exc:
-                print(f"× {exc}", file=sys.stderr)
+                _write_ranking_stopped(run, "budget_exceeded", str(exc),
+                                       _budget(client, started, args))
                 return 2
             except (RankingResponseError, ApiError) as exc:
                 _write_ranking_stopped(run, "ranking_failed", str(exc),
@@ -321,7 +328,11 @@ def _run_discover(args: argparse.Namespace) -> int:
                 "source": "ranking",
                 "endpoint": "/x/web-interface/ranking/v2",
                 "rid": rid,
+                "snapshot_id": snapshot_id,
                 "snapshot_at": discovery["query"]["snapshot_at"],
+                "returned": discovery["coverage"]["returned"],
+                "candidate_count": discovery["coverage"]["candidate_count"],
+                "filter_rules": discovery["query"]["filter_rules"],
                 "note": discovery["ranking"].get("note") or "",
                 "ranking_hash": discovery["ranking"].get("ranking_hash") or "",
                 "items": snapshot_items,
@@ -335,13 +346,17 @@ def _run_discover(args: argparse.Namespace) -> int:
                              candidates=coverage["candidate_count"],
                              returned=coverage["returned"],
                              selected=coverage["selected_count"],
+                             snapshot_id=snapshot_id,
+                             filter_rules=discovery["query"]["filter_rules"],
+                             business_requests=1,
                              requests=client.stats["requests"])
             print("")
             print(f"运行目录：{run.path}")
             print(f"榜单 rid={rid}：返回 {coverage['returned']} 条，候选 "
                   f"{coverage['candidate_count']} 条，入选 {coverage['selected_count']} 条")
             budget = _budget(client, started, args)
-            print(f"请求 {budget['requests']} 次，拦截 {budget['blocked']} 次，"
+            print(f"榜单业务请求 1 次；实际总请求 {budget['requests']} 次"
+                  f"（含初始化/重试），拦截 {budget['blocked']} 次，"
                   f"耗时 {budget['wall_clock_s']} 秒")
             return 0
         finally:
@@ -371,6 +386,10 @@ def _run_discover(args: argparse.Namespace) -> int:
         except StopSignal as exc:
             _write_stopped(run, None, _budget(client, started, args), exc.reason, str(exc))
             return STOPPED_EXIT
+        except BudgetExceeded as exc:
+            _write_stopped(run, None, _budget(client, started, args),
+                           "budget_exceeded", str(exc))
+            return 2
         discovery["run_id"] = run.path.name
         run.write_json("videos.json", discovery)
         success = True
@@ -504,6 +523,8 @@ def _run_transcribe(args: argparse.Namespace) -> int:
         source = None if args.run_dir else Run.resolve(args.source_run, args.runs_dir)
     except FileNotFoundError as exc:
         print(f"× {exc}", file=sys.stderr)
+        return 2
+    if source is not None and not _ensure_valid_run(source):
         return 2
     options = TranscribeOptions(
         limit=args.limit,

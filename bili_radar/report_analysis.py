@@ -306,6 +306,20 @@ def _num(value: Any) -> str:
         return str(value or "")
 
 
+def _apply_display_quotes(analysis: dict) -> None:
+    """用 collect 保存的实际命中脱敏引文替换展示引文；正式分析文件不变。"""
+
+    display = (analysis.get("provenance") or {}).get("display_quotes") or {}
+    hook = analysis.get("hook")
+    hook_entry = display.get("hook") or {}
+    if isinstance(hook, dict) and hook_entry.get("display_quote"):
+        hook["display_quote"] = hook_entry["display_quote"]
+    for index, claim in enumerate(analysis.get("highlights") or []):
+        entry = display.get(f"highlights[{index}]") or {}
+        if entry.get("display_quote"):
+            claim["display_quote"] = entry["display_quote"]
+
+
 def _display_quote(claim: dict, item: dict | None) -> str:
     """把正式分析里的原始引文映射回脱敏展示文本。
 
@@ -313,12 +327,19 @@ def _display_quote(claim: dict, item: dict | None) -> str:
     出现位置；不能用全局原字替换，否则普通同字会被误伤，部分引文也会漏脱敏。
     """
 
+    if claim.get("display_quote"):
+        return str(claim["display_quote"])
     quote = str(claim.get("quote") or "")
     if not item:
         return quote
     original_text = str(item.get("original_text") or "")
     if not original_text or quote not in original_text:
         return quote
+    if original_text.count(quote) > 1 and any(
+            redaction.get("match") for redaction in item.get("redactions") or []):
+        # 旧分析没有保存实际命中位置时，重复子串无法可靠区分普通文字与昵称；
+        # 保守处理为占位符，避免回显原始昵称。
+        return "[引文]"
     quote_start = original_text.find(quote)
     quote_end = quote_start + len(quote)
     replacements: list[tuple[int, int, str]] = []
@@ -364,6 +385,10 @@ def _sanitize_export(analysis: dict, items: dict[str, dict]) -> dict:
     """导出前统一脱敏：作者移除，标题/分区/标签/why/传播假设按证据规则替换。"""
 
     display = copy.deepcopy(analysis)
+    provenance = display.get("provenance")
+    if isinstance(provenance, dict):
+        # display_quotes 里保留了原始引文用于回查，导出前必须移除
+        provenance.pop("display_quotes", None)
     meta = display.get("meta") or {}
     meta.pop("author", None)
     for key in ("title", "partition"):
@@ -404,6 +429,7 @@ def _load(run: Run) -> dict:
         except (OSError, ValueError):
             continue
         if isinstance(data, dict) and data.get("bvid"):
+            _apply_display_quotes(data)
             analyses.append(data)
     rejected = []
     if (run.path / "rejected").exists():

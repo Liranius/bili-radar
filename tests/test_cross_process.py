@@ -320,6 +320,82 @@ def test_cross_process_partial_quote_and_cross_segment_identity():
         shutil.rmtree(root, ignore_errors=True)
 
 
+def test_cross_process_duplicate_substring_positions():
+    root = ROOT / "data" / "_test_cross_process_duplicate"
+    shutil.rmtree(root, ignore_errors=True)
+    try:
+        name = "王"
+        text = "游戏王｜新手教程，作者：王｜新手教程"
+        run = Run.create(root / "runs", "重复子串", {})
+        run.write_json("videos.json", {"query": {"keyword": "AI"}, "videos": [
+            {"bvid": BV, "title": text, "author": name, "duration_s": 60,
+             "play": 100, "like": 10, "tags": [], "partition": "测试"}]})
+        segments = [{"page": 1, "start": 0.0, "end": 5.0, "text": text}]
+        for fill in range(9):
+            segments.append({"page": 1, "start": 5.0 + fill * 5.0,
+                             "end": 10.0 + fill * 5.0,
+                             "text": "补充内容" + chr(0xA000 + fill) * 20})
+        run.write_json(f"transcripts/{BV}.json", {
+            "source": "asr", "status": "ok",
+            "chars": sum(len(item["text"]) for item in segments),
+            "pages": [{"page": 1, "source": "asr", "duration_s": 60.0}],
+            "segments": segments,
+        })
+        assert _run("analyze", "--run-dir", str(run.path), "--emit-jobs").returncode == 0
+        evidence = json.loads((run.path / "evidence" / f"{BV}.json").read_text(encoding="utf-8"))
+        title_item = next(item for item in evidence["items"] if item["source"] == "title")
+        transcript_item = next(item for item in evidence["items"]
+                               if item["source"] == "transcript")
+        assert "游戏王｜新手教程" in title_item["sent_text"]
+        assert "作者：[UP短1]｜新手教程" in title_item["sent_text"]
+        data = json.loads((ROOT / "schemas/vectors/title-only.json").read_text(encoding="utf-8"))
+        data["bvid"] = BV
+        data["evidence_level"] = "transcript"
+        data["meta"]["title"] = title_item["sent_text"]
+        data["highlights"] = [
+            {"claim_type": "title_claim", "evidence_source": "title",
+             "verification": "verified", "evidence_id": title_item["id"],
+             "quote": "王｜新手教程", "type": "insight", "strength": 3, "why": "普通文字"},
+            {"claim_type": "transcript_observation", "evidence_source": "transcript",
+             "verification": "verified", "evidence_id": transcript_item["id"],
+             "quote": "王｜新手教程",
+             "time_anchor": {"page": transcript_item["page"],
+                             "start_s": transcript_item["start_s"],
+                             "end_s": transcript_item["end_s"]},
+             "type": "insight", "strength": 3, "why": "普通文字"},
+        ]
+        data["hook"] = {
+            "claim_type": "transcript_observation", "evidence_source": "transcript",
+            "verification": "verified", "evidence_id": transcript_item["id"],
+            "quote": "[UP短1]｜新手教程",
+            "time_anchor": {"page": transcript_item["page"],
+                            "start_s": transcript_item["start_s"],
+                            "end_s": transcript_item["end_s"]},
+            "type": ["story"], "why": "身份昵称位置",
+        }
+        data["scores"]["hook"] = 7
+        run.write_json(f"analysis/out/{BV}.json", data)
+        collected = _run("analyze", "--run-dir", str(run.path), "--collect")
+        assert collected.returncode == 0, collected.stdout + collected.stderr
+        assert "单条引文失败 0 条" in collected.stdout
+        assert _run("report", "--run-dir", str(run.path), "--format", "md,jsonl").returncode == 0
+        jsonl = [json.loads(line) for line in
+                 (run.path / "analysis.jsonl").read_text(encoding="utf-8").splitlines() if line]
+        record = jsonl[0]
+        assert record["highlights"][0]["quote"] == "王｜新手教程"
+        assert record["highlights"][1]["quote"] == "王｜新手教程"
+        assert record["hook"]["quote"] == "[UP短1]｜新手教程"
+        report = (run.path / "report.md").read_text(encoding="utf-8")
+        rows = [[cell.strip() for cell in line.strip().strip("|").split("|")]
+                for line in report.splitlines() if line.startswith(f"| {BV} |")]
+        assert any(cells[2] == "hook" and cells[5] == "[UP短1]｜新手教程"
+                   for cells in rows if len(cells) >= 7)
+        assert any(cells[2] == "transcript_observation" and cells[5] == "王｜新手教程"
+                   for cells in rows if len(cells) >= 7)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 def test_cross_process_same_batch_three_collects():
     root = ROOT / "data" / "_test_cross_process_history"
     shutil.rmtree(root, ignore_errors=True)

@@ -116,7 +116,8 @@ def match_quote(quote: str, item: dict) -> Optional[dict]:
     original = _inverse_redactions(actual, item)
     if original not in str(item.get("original_text") or ""):
         original = actual
-    return {"quote": original, "match": match}
+    return {"quote": original, "match": match, "sent_quote": actual,
+            "sent_span": [start, end]}
 
 
 # ---------------------------------------------------------------- L2 证据校验
@@ -176,6 +177,8 @@ def _check_claim(claim: dict, items: dict[str, dict],
     updated = dict(claim)
     updated["quote"] = matched["quote"]
     updated["match"] = matched["match"]
+    updated["_display_quote"] = matched.get("sent_quote") or ""
+    updated["_sent_span"] = matched.get("sent_span") or []
     updated["verification"] = "verified"
     return True, "", updated
 
@@ -427,6 +430,25 @@ def validate_analysis(data: dict, video: dict, evidence: dict, transcript: dict,
         issues.append({"path": "$.highlights", "message": "没有通过证据校验的结论"})
         return None, issues
     data["highlights"] = kept
+    display_quotes: dict[str, dict] = {}
+    if isinstance(data.get("hook"), dict):
+        hook = data["hook"]
+        display_quotes["hook"] = {
+            "quote": hook.get("quote") or "",
+            "display_quote": hook.pop("_display_quote", ""),
+            "sent_span": hook.pop("_sent_span", []),
+            "match": hook.get("match") or "",
+        }
+    for index, claim in enumerate(data["highlights"]):
+        display_quotes[f"highlights[{index}]"] = {
+            "quote": claim.get("quote") or "",
+            "display_quote": claim.pop("_display_quote", ""),
+            "sent_span": claim.pop("_sent_span", []),
+            "match": claim.get("match") or "",
+        }
+    provenance = dict(data.get("provenance") or {})
+    provenance["display_quotes"] = display_quotes
+    data["provenance"] = provenance
     return data, issues
 
 
@@ -826,7 +848,8 @@ def collect(run: Run, *, log: Optional[EventLog] = None) -> dict:
             continue
         claim_failures = _quote_failure_count(issues)
         failed_claims += claim_failures
-        normalized["provenance"] = {
+        provenance = dict(normalized.get("provenance") or {})
+        provenance.update({
             "backend": "agent",
             "model": "session",
             "generated_at": now_iso(),
@@ -835,7 +858,8 @@ def collect(run: Run, *, log: Optional[EventLog] = None) -> dict:
             "batch": jobs_batch,
             "collect_version": collect_version,
             "reanalyzed_from": reanalyzed_from,
-        }
+        })
+        normalized["provenance"] = provenance
         final_issues = schema_lib.validate(normalized, schema)
         if final_issues:
             run.write_json(f"rejected/{bvid}.json",

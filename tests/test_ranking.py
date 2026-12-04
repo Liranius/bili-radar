@@ -554,6 +554,17 @@ def test_short_name_identity_context_is_redacted():
     assert any(redaction["original"] == "鹳" for redaction in redactions)
 
 
+def test_old_analysis_duplicate_quote_is_conservative():
+    from bili_radar.report_analysis import _display_quote
+
+    item = {
+        "original_text": "游戏王｜新手教程，作者：王｜新手教程",
+        "redactions": [{"original": "王", "sent": "[UP短1]",
+                        "match": "作者：王", "prefix": "作者："}],
+    }
+    assert _display_quote({"quote": "王｜新手教程"}, item) == "[引文]"
+
+
 def test_stopped_run_cannot_enter_fetch(monkeypatch):
     root = ROOT / "data" / "_test_ranking_stopped"
     shutil.rmtree(root, ignore_errors=True)

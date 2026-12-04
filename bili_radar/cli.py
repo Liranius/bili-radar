@@ -608,7 +608,9 @@ def _run_report(args: argparse.Namespace) -> int:
     counts = stats["counts"]
     print("")
     print(f"运行目录：{run.path}")
-    print(f"分析 {counts['accepted']} 份；A4 {counts['a4']}/{counts['videos']}；"
+    a4_text = ("无样本，无法判定" if counts["videos"] == 0
+               else f"{counts['a4']}/{counts['videos']}")
+    print(f"分析 {counts['accepted']} 份；A4 {a4_text}；"
           f"标题统计 {counts['title_claims_videos']}；待处理 {counts['pending']}；"
           f"素材不足 {counts['insufficient']}")
     for kind, path in result["outputs"].items():

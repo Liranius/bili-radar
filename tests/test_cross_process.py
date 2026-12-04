@@ -1,0 +1,147 @@
+"""独立进程命令级回归：emit-jobs → collect → report。"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from bili_radar.run import Run
+
+ROOT = Path(__file__).resolve().parents[1]
+BV = "BV1000000001"
+BV2 = "BV1000000002"
+
+
+def _run(*args: str) -> subprocess.CompletedProcess:
+    env = dict(os.environ, PYTHONPATH=str(ROOT), PYTHONIOENCODING="utf-8")
+    return subprocess.run([sys.executable, "-m", "bili_radar", *args], cwd=ROOT,
+                          capture_output=True, text=True, encoding="utf-8", env=env)
+
+
+def _make_transcript_run(root: Path) -> Run:
+    run = Run.create(root / "runs", "跨进程", {})
+    run.write_json("videos.json", {"query": {"keyword": "AI"}, "videos": [
+        {"bvid": BV, "title": "【测试昵称甲乙丙】AI 实践，李四 推荐",
+         "author": "测试昵称甲乙丙", "duration_s": 60, "play": 100, "like": 10,
+         "tags": [], "partition": "测试"},
+        {"bvid": BV2, "title": "视频B", "author": "李四", "duration_s": 60,
+         "play": 100, "like": 10, "tags": [], "partition": "测试"},
+    ]})
+    run.write_json(f"transcripts/{BV}.json", {
+        "source": "asr", "status": "ok", "chars": 20,
+        "pages": [{"page": 1, "source": "asr", "duration_s": 60.0}],
+        "segments": [{"page": 1, "start": 0.0, "end": 5.0,
+                      "text": "大家好我是测试昵称甲乙丙，@张三 也在，今天聊 AI。"}],
+    })
+    run.write_json(f"enrich/{BV}.json", {
+        "comments": [{"message": "测试昵称甲乙丙 讲得清楚", "like": 3, "rpid": 1}],
+        "danmaku": {"total": 2, "peaks": [{"start_s": 0, "end_s": 30, "count": 2,
+                                           "samples": [{"t": 1.0, "text": "测试昵称甲乙丙 说得对"}]}]},
+    })
+    return run
+
+
+def _analysis_from_evidence(run: Run) -> dict:
+    evidence = json.loads((run.path / "evidence" / f"{BV}.json").read_text(encoding="utf-8"))
+    items = {item["source"]: item for item in evidence["items"]}
+    title = items["title"]
+    transcript = next(item for item in evidence["items"] if item["source"] == "transcript")
+    data = json.loads((ROOT / "schemas/vectors/title-only.json").read_text(encoding="utf-8"))
+    data["bvid"] = BV
+    data["evidence_level"] = "transcript"
+    data["meta"]["title"] = title["sent_text"]
+    data["highlights"] = [
+        {"claim_type": "title_claim", "evidence_source": "title", "verification": "verified",
+         "evidence_id": title["id"], "quote": title["sent_text"], "type": "insight",
+         "strength": 3, "why": "标题"},
+        {"claim_type": "transcript_observation", "evidence_source": "transcript",
+         "verification": "verified", "evidence_id": transcript["id"],
+         "quote": transcript["sent_text"],
+         "time_anchor": {"page": transcript["page"], "start_s": transcript["start_s"],
+                         "end_s": transcript["end_s"]},
+         "type": "insight", "strength": 3, "why": "口播"},
+    ]
+    return data
+
+
+def test_cross_process_redaction_and_collect():
+    root = ROOT / "data" / "_test_cross_process"
+    shutil.rmtree(root, ignore_errors=True)
+    try:
+        run = _make_transcript_run(root)
+        assert _run("analyze", "--run-dir", str(run.path), "--emit-jobs").returncode == 0
+        job = (run.path / "analysis" / "jobs" / f"{BV}.final.md").read_text(encoding="utf-8")
+        evidence = json.loads((run.path / "evidence" / f"{BV}.json").read_text(encoding="utf-8"))
+        for name in ("测试昵称甲乙丙", "李四", "张三"):
+            assert name not in job
+            for item in evidence["items"]:
+                assert name not in item["sent_text"]
+        for name in ("测试昵称甲乙丙", "李四"):
+            assert any(redaction.get("original") == name
+                       for item in evidence["items"] for redaction in item.get("redactions") or [])
+        assert any(redaction.get("original") == "@张三"
+                   for item in evidence["items"] for redaction in item.get("redactions") or [])
+        run.write_json(f"analysis/out/{BV}.json", _analysis_from_evidence(run))
+        collected = _run("analyze", "--run-dir", str(run.path), "--collect")
+        assert collected.returncode == 0, collected.stdout + collected.stderr
+        assert "通过 1 条" in collected.stdout
+
+        reported = _run("report", "--run-dir", str(run.path), "--format", "md,csv,jsonl")
+        assert reported.returncode == 0, reported.stdout + reported.stderr
+        for relative in ("report.md", "summary.csv", "analysis.jsonl", "events.jsonl"):
+            text = (run.path / relative).read_text(encoding="utf-8")
+            for name in ("测试昵称甲乙丙", "李四", "张三"):
+                assert name not in text, relative
+
+        # 独立进程内真实修改源文稿：旧证据必须被识别为过期
+        transcript = json.loads((run.path / "transcripts" / f"{BV}.json").read_text(encoding="utf-8"))
+        transcript["segments"][0]["text"] = "文稿已经改了，不再是原来的句子。"
+        run.write_json(f"transcripts/{BV}.json", transcript)
+        stale = _run("analyze", "--run-dir", str(run.path), "--collect")
+        assert stale.returncode == 0
+        assert "整份拒绝 1 条" in stale.stdout
+        rejected = json.loads((run.path / "rejected" / f"{BV}.json").read_text(encoding="utf-8"))
+        assert any(issue["path"] == "$.evidence" for issue in rejected["issues"])
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_cross_process_same_batch_three_collects():
+    root = ROOT / "data" / "_test_cross_process_history"
+    shutil.rmtree(root, ignore_errors=True)
+    try:
+        run = Run.create(root / "runs", "历史", {})
+        title = "测试标题"
+        run.write_json("videos.json", {"query": {"keyword": "AI"}, "videos": [
+            {"bvid": BV, "title": title, "author": "up", "duration_s": 100}]})
+        run.write_json(f"evidence/{BV}.json", {
+            "bvid": BV, "items": [{"id": "E0", "source": "title", "sent_text": title,
+                                   "original_text": title, "redactions": []}], "stats": {}})
+        run.write_text(f"analysis/jobs/{BV}.final.md", "## 输出契约\n\n- [E0] source=title | " + title + "\n")
+        vector = json.loads((ROOT / "schemas/vectors/title-only.json").read_text(encoding="utf-8"))
+        vector["bvid"] = BV
+        vector["meta"]["title"] = title
+        vector["highlights"][0]["quote"] = title
+        run.write_json(f"analysis/out/{BV}.json", vector)
+        assert _run("analyze", "--run-dir", str(run.path), "--collect").returncode == 0
+        for index in (1, 2):
+            current = json.loads((run.path / "analysis" / f"{BV}.json").read_text(encoding="utf-8"))
+            current["highlights"][0]["why"] = f"第 {index} 次修改"
+            (run.path / "analysis" / f"{BV}.json").write_bytes(
+                json.dumps(current, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+            run.write_json(f"analysis/out/{BV}.json", current)
+            result = _run("analyze", "--run-dir", str(run.path), "--collect")
+            assert result.returncode == 0, result.stdout + result.stderr
+        history = json.loads((run.path / "analysis" / "history.json").read_text(encoding="utf-8"))
+        entries = history[BV]
+        assert len(entries) == 2
+        for entry in entries:
+            archive = run.path / entry["archived"]
+            import hashlib
+            assert hashlib.sha256(archive.read_bytes()).hexdigest() == entry["old_sha256"]
+    finally:
+        shutil.rmtree(root, ignore_errors=True)

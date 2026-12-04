@@ -213,6 +213,9 @@ bili-radar discover --keyword "AI编程" --days 30 --limit 10   # 原行为
 - 只有标题、没有文稿/弹幕 → `evidence_level=metadata_only`，不得出现文稿结论；
 - 不允许仅凭标题推断视频内容；
 - 材料不足时如实标记 `insufficient` / `metadata_only`，不补写；
+- 脱敏映射随证据落盘（`redactions`），独立进程 collect 按映射复现脱敏文本，不依赖内存全局状态；
+- 任务书/证据生成时登记本次冻结榜单的**全部**作者昵称，避免视频 A 正文泄露视频 B 的昵称；
+- 单字昵称仅处理 `@昵称` 形式（裸字与普通汉字无法可靠区分），证据写入明确 warning，不静默放行；
 - Q13 既有约束不变：≤8 条/视频、≤40 条/次、≤4000 字、单条 ≤120 字、完整任务书终检。
 
 ## 8. 异常处理与预算
@@ -266,14 +269,15 @@ bili-radar discover --keyword "AI编程" --days 30 --limit 10   # 原行为
 - `snapshot_id` 还包含来源、rid、采集时间和统计摘要（播放/点赞等），用于唯一标识一次采集；
 - 独立快照文件记录完整 `snapshot_id`、`returned`、`candidate_count`、`filter_rules`；
 - manifest 的 `discover` 阶段记录 `snapshot_id`、`filter_rules`、`business_requests`（榜单业务请求）与 `requests`（含初始化/重试的实际总数）；
-- 重分析归档：collect 在删除旧正式分析前写入 `analysis/history/<安全批次>/<bvid>.json`，记录 `old_sha256`；新分析 provenance 写 `batch` 与 `reanalyzed_from`，`analysis/history.json` 记录 `outcome=accepted/rejected/insufficient`；归档目录不会被当前报告/导出扫描。
+- 重分析归档：collect 在删除旧正式分析前按原始字节写入 `analysis/history/<安全批次>/<bvid>-<sha12>.json`，记录 `old_sha256`；同批次按 `collect_version` 区分多次收集；新分析 provenance 写 `batch`、`collect_version` 与 `reanalyzed_from`，`analysis/history.json` 记录 `outcome=accepted/rejected/insufficient`；归档目录不会被当前报告/导出扫描。
 
 每次榜单发现写入：
 
 - `discovery/ranking-<rid>-<snapshot>.json`：
   - 接口、rid、抓取时间、`note`、`returned`、过滤规则版本；
   - `items`：`bvid`、`rank`、`tname`、`duration`、`pubdate`、`stat`（不含昵称）；
-  - `snapshot_id`（bvid+rank 的 SHA-256）。
+  - `ranking_hash`（bvid+rank 的 SHA-256，识别成员/顺序变化）；
+- `snapshot_id`（来源、rid、采集时间与统计摘要的 SHA-256，唯一标识一次采集）。
 - `videos.json` 记录 `snapshot_id`、原始 `rank`、入选 BV 列表；
 - `manifest.stages.discover` 记录 `snapshot_id`、`filter_rules`、`returned/candidate/selected`；
 - 分析批次与重分析：
@@ -302,7 +306,7 @@ bili-radar discover --keyword "AI编程" --days 30 --limit 10   # 原行为
 ### 11.3 `evidence.py` / `analyze.py`
 
 - `build_evidence` 支持空关键词：文稿走 hybrid；弹幕按峰值取样；不做评论/简介。
-- 无文稿时明确 `metadata_only`，不生成文稿结论。
+- 无文稿、有弹幕/评论证据时用 `comments`；只有标题时用 `metadata_only`，不生成文稿结论。
 - Q13 逻辑不变。
 
 ### 11.4 `report_analysis.py`
@@ -339,7 +343,12 @@ bili-radar discover --keyword "AI编程" --days 30 --limit 10   # 原行为
 
 ### 12.4 Q13 与证据
 
+- 独立进程 `python -m bili_radar analyze --emit-jobs → collect → report` 覆盖：标题/文稿/@昵称/弹幕昵称、跨视频昵称、短昵称规则、生成后修改源文稿拒绝、同批次三次收集归档。
+
+
+
 - 空关键词 + 仅标题 → 只有标题证据、`metadata_only`；
+- 空关键词 + 弹幕 → `comments`；
 - 空关键词 + 文稿 → hybrid 证据，Q13 通过；
 - 空关键词 + 弹幕 → 峰值样本，不重建全文。
 

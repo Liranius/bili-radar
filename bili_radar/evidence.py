@@ -18,19 +18,30 @@ HOOK_WINDOW_S = 60.0
 MENTION_RE = re.compile(r"@[\w\u4e00-\u9fa5\-]{1,24}")
 URL_RE = re.compile(r"https?://[^\s，。！？；]+")
 _KNOWN_NAMES: set[str] = set()
+_SHORT_NAMES: set[str] = set()
 
 
 def register_known_names(names: list[str] | tuple[str, ...] | set[str]) -> None:
-    """登记本文运行已明确知道的 UP 昵称，供正文脱敏使用。"""
+    """登记本文运行已明确知道的 UP 昵称，供正文脱敏使用。
+
+    单字昵称只在 @ 形式下脱敏（与普通汉字无法可靠区分），并记录警告。
+    """
 
     for name in names:
         text = str(name or "").strip()
         if len(text) >= 2:
             _KNOWN_NAMES.add(text)
+        elif len(text) == 1:
+            _SHORT_NAMES.add(text)
 
 
 def reset_known_names() -> None:
     _KNOWN_NAMES.clear()
+    _SHORT_NAMES.clear()
+
+
+def short_name_warnings() -> list[str]:
+    return [f"单字昵称仅处理 @ 形式：{name}" for name in sorted(_SHORT_NAMES)]
 MAX_EXCERPT = 120
 MAX_ITEMS = 8
 MAX_RUN_ITEMS = 40
@@ -411,7 +422,7 @@ def build_evidence(run: Run, video: dict, *, keyword: Optional[str] = None,
     payload = run.read_json("videos.json", {}) or {}
     keyword = keyword if keyword is not None else str((payload.get("query") or {}).get("keyword") or "")
     reset_known_names()
-    register_known_names([str(video.get("author") or "")])
+    register_known_names([str(item.get("author") or "") for item in payload.get("videos") or []])
     enrich = run.read_json(f"enrich/{bvid}.json", {}) or {}
 
     items: list[dict] = []
@@ -491,6 +502,7 @@ def build_evidence(run: Run, video: dict, *, keyword: Optional[str] = None,
             "skipped_reconstructable": skipped,
             "chars": sum(len(item["sent_text"]) for item in items),
         },
+        "warnings": [f"单字昵称仅处理 @ 形式：{name}" for name in sorted(_SHORT_NAMES)],
     }
 
 

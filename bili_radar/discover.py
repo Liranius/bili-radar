@@ -56,7 +56,10 @@ class DiscoverOptions:
 def iso_time(timestamp: int) -> str:
     if not timestamp:
         return ""
-    return datetime.fromtimestamp(int(timestamp), CN_TZ).strftime("%Y-%m-%d %H:%M")
+    try:
+        return datetime.fromtimestamp(int(timestamp), CN_TZ).strftime("%Y-%m-%d %H:%M")
+    except (OSError, OverflowError, ValueError):
+        return ""
 
 
 def clean_text(value: Any) -> str:
@@ -74,13 +77,13 @@ def parse_duration(value: Any) -> int:
     if ":" not in text:
         try:
             return int(float(text))
-        except ValueError:
+        except (ValueError, OverflowError):
             return 0
     seconds = 0
     for part in text.split(":"):
         try:
             seconds = seconds * 60 + int(float(part or 0))
-        except ValueError:
+        except (ValueError, OverflowError):
             return 0
     return seconds
 
@@ -353,7 +356,7 @@ def _safe_int(value: Any, default: int = 0) -> tuple[int, bool]:
         return default, True
     try:
         return int(float(str(value).replace(",", ""))), True
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default, False
 
 
@@ -442,8 +445,12 @@ def discover_ranking(client, options: RankingOptions, log=None) -> dict:
         if duration <= 0:
             rejected["duration_missing"] += 1
             continue
+        pubdate = _safe_int(item.get("pubdate"))[0]
+        if pubdate < 0 or pubdate > 10 ** 11:
+            rejected["invalid_pubdate"] += 1
+            continue
         stat = item.get("stat")
-        if not isinstance(stat, dict):
+        if not isinstance(stat, dict) or "view" not in stat:
             rejected["stat_missing"] += 1
             continue
         bad_stats = [key for key in ("view", "like", "coin", "favorite", "share", "reply", "danmaku")

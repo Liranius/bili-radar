@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Optional
 
@@ -85,6 +86,14 @@ def find_span(quote: str, text: str) -> Optional[tuple[int, int, str]]:
     start = mapping[found]
     end = mapping[found + len(needle) - 1] + 1
     return start, end, "normalized"
+
+
+def _apply_redactions(text: str, redactions: list[dict]) -> str:
+    for redaction in sorted(redactions, key=lambda entry: -len(str(entry.get("original") or ""))):
+        original = str(redaction.get("original") or "")
+        if original:
+            text = text.replace(original, str(redaction.get("sent") or ""))
+    return text
 
 
 def _inverse_redactions(text: str, item: dict) -> str:
@@ -261,7 +270,9 @@ def _stale_transcript_items(items: dict[str, dict], transcript: dict) -> list[st
             covered.sort(key=lambda segment: segment["start"])
             if (covered and abs(covered[0]["start"] - start) <= 0.05
                     and abs(covered[-1]["end"] - end) <= 0.05):
-                current = " ".join(redact_text(segment["text"])[0] for segment in covered)
+                current = " ".join(_apply_redactions(segment["text"],
+                                                     item.get("redactions") or [])
+                                   for segment in covered)
                 raw = " ".join(segment["text"] for segment in covered)
                 # 脱敏后文本相同不代表原句相同：还必须能对上本地原文
                 if sent_text and sent_text in current and original in raw:
@@ -298,7 +309,8 @@ def _verify_local_quote(claim: dict, item: dict, transcript: dict) -> tuple[bool
     if abs(segments[0]["start"] - start) > 0.05 or abs(segments[-1]["end"] - end) > 0.05:
         return False, "当前文稿没有该时间区间的片段"
     joined = " ".join(segment["text"] for segment in segments)
-    if str(claim.get("quote") or "") not in joined:
+    visible = _apply_redactions(joined, item.get("redactions") or [])
+    if str(claim.get("quote") or "") not in visible:
         return False, "引文不在当前本地该时间区间的原句里"
     return True, ""
 
@@ -495,7 +507,8 @@ def _transcript_note(transcript: dict) -> str:
 def build_job(run: Run, video: dict, evidence: dict, transcript: dict, schema_text: str) -> str:
     bvid = video.get("bvid")
     reset_known_names()
-    register_known_names([str(video.get("author") or "")])
+    register_known_names([str(item.get("author") or "")
+                          for item in (run.read_json("videos.json", {}) or {}).get("videos") or []])
     safe_title, _ = redact_text(str(video.get("title") or ""))
     safe_partition, _ = redact_text(str(video.get("partition") or ""))
     safe_tags = [redact_text(str(tag))[0] for tag in video.get("tags") or []]
@@ -653,33 +666,36 @@ def job_sent_items(job_text: str) -> dict[str, dict]:
     return sent
 
 
-def _record_reanalysis(run: Run, bvid: str, old: dict, new_batch: str) -> str:
-    """归档旧分析并返回 reanalyzed_from；旧批次文件保持不变。"""
+def _record_reanalysis(run: Run, bvid: str, old_bytes: bytes, old: dict,
+                       jobs_batch: str, collect_version: str) -> str:
+    """原样归档旧字节并返回 reanalyzed_from；同一批次内也按版本区分。"""
 
-    old_batch = str((old.get("provenance") or {}).get("batch") or "unknown-old")
-    safe_batch = re.sub(r"[^A-Za-z0-9_.-]+", "_", old_batch)[:80] or "unknown-old"
-    archive = f"analysis/history/{safe_batch}/{bvid}.json"
-    old_path = run.path / archive
-    if not old_path.exists():
-        run.write_json(archive, old)
-    old_bytes = (run.path / f"analysis/{bvid}.json").read_bytes()
+    provenance = old.get("provenance") or {}
+    old_batch = str(provenance.get("batch") or "unknown-old")
+    old_version = str(provenance.get("collect_version") or old_batch)
+    safe_batch = re.sub(r"[^A-Za-z0-9_.-]+", "_", old_batch)[:16] or "unknown-old"
     old_sha = hashlib.sha256(old_bytes).hexdigest()
+    archive = f"analysis/history/{safe_batch}/{bvid}-{old_sha[:12]}.json"
+    if not (run.path / archive).exists():
+        run.write_bytes(archive, old_bytes)
     history = run.read_json("analysis/history.json", {}) or {}
     history.setdefault(bvid, []).append({
-        "batch": new_batch,
-        "reanalyzed_from": old_batch,
+        "batch": jobs_batch,
+        "collect_version": collect_version,
+        "reanalyzed_from": old_version,
         "archived": archive,
         "old_sha256": old_sha,
         "outcome": "pending",
     })
     run.write_json("analysis/history.json", history)
-    return old_batch
+    return old_version
 
 
 def collect(run: Run, *, log: Optional[EventLog] = None) -> dict:
     log = log or EventLog()
     jobs_exec = run.last_execution("analyze_jobs") or {}
     jobs_batch = str(jobs_exec.get("batch") or "")
+    collect_version = f"collect-{time.strftime('%Y%m%dT%H%M%S')}-{uuid.uuid4().hex[:6]}"
     out_dir = run.path / "analysis" / "out"
     files = sorted(out_dir.glob("*.json")) if out_dir.exists() else []
     if not files:
@@ -705,10 +721,17 @@ def collect(run: Run, *, log: Optional[EventLog] = None) -> dict:
             skipped_old += 1
             continue
         # 先归档旧正式分析，再撤掉旧结果；新结果被拒绝/不足时仍可追溯
-        old_analysis = run.read_json(f"analysis/{bvid}.json", None)
+        old_path = run.path / "analysis" / f"{bvid}.json"
         reanalyzed_from = ""
-        if isinstance(old_analysis, dict):
-            reanalyzed_from = _record_reanalysis(run, bvid, old_analysis, jobs_batch)
+        if old_path.exists():
+            old_bytes = old_path.read_bytes()
+            try:
+                old_analysis = json.loads(old_bytes)
+            except (TypeError, ValueError):
+                old_analysis = {}
+            reanalyzed_from = _record_reanalysis(
+                run, bvid, old_bytes, old_analysis if isinstance(old_analysis, dict) else {},
+                jobs_batch, collect_version)
         for stale in (run.path / "analysis" / f"{bvid}.json", run.path / "rejected" / f"{bvid}.json",
                       run.path / "insufficient" / f"{bvid}.json"):
             if stale.exists():
@@ -804,6 +827,7 @@ def collect(run: Run, *, log: Optional[EventLog] = None) -> dict:
             "schema_sha": schema.get("$id", ""),
             "failed_claims": claim_failures,
             "batch": jobs_batch,
+            "collect_version": collect_version,
             "reanalyzed_from": reanalyzed_from,
         }
         final_issues = schema_lib.validate(normalized, schema)
@@ -819,7 +843,7 @@ def collect(run: Run, *, log: Optional[EventLog] = None) -> dict:
     rejected_bvids = {item["bvid"] for item in rejected}
     for bvid, entries in history.items():
         for entry in entries:
-            if entry.get("batch") != jobs_batch or entry.get("outcome") != "pending":
+            if entry.get("collect_version") != collect_version or entry.get("outcome") != "pending":
                 continue
             if bvid in accepted:
                 entry["outcome"] = "accepted"
@@ -834,7 +858,8 @@ def collect(run: Run, *, log: Optional[EventLog] = None) -> dict:
     summary = {"accepted": len(accepted), "rejected": len(rejected),
                "insufficient": len(insufficient), "insufficient_bvids": insufficient,
                "failed_claims": failed_claims, "skipped_old_outputs": skipped_old,
-               "accepted_bvids": accepted, "rejected_items": rejected}
+               "accepted_bvids": accepted, "rejected_items": rejected,
+               "collect_version": collect_version}
     run.record_stage("analyze_collect", accepted=len(accepted), rejected=len(rejected),
                      insufficient=len(insufficient), failed_claims=failed_claims,
                      skipped_old_outputs=skipped_old, jobs_batch=jobs_batch,

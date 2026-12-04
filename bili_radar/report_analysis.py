@@ -848,9 +848,12 @@ def render_markdown(stats: dict) -> str:
     lines.append(f"- 任务书 {counts['attempted']} 份；通过 {counts['accepted']}；待处理 {counts['pending']}；"
                  f"整份拒绝 {counts['rejected']}；素材不足 {counts['insufficient']}；"
                  f"单条引文失败 {counts['failed_claims']}。")
-    lines.append(f"- A1 {counts['a1']}/{counts['videos']}；A2 {counts['a2']}/{counts['videos']}；"
-                 f"A3 {counts['a3_valid']}/{counts['a3_total']}；A4 {counts['a4']}/{counts['videos']}；"
-                 f"A8 {counts.get('a8', 0)}/{counts['videos']}。")
+    if counts["videos"] == 0:
+        lines.append("- A1/A2/A4/A8：无样本，无法判定；A3 无结构化结论可校验。")
+    else:
+        lines.append(f"- A1 {counts['a1']}/{counts['videos']}；A2 {counts['a2']}/{counts['videos']}；"
+                     f"A3 {counts['a3_valid']}/{counts['a3_total']}；A4 {counts['a4']}/{counts['videos']}；"
+                     f"A8 {counts.get('a8', 0)}/{counts['videos']}。")
     reasons = counts.get("transcript_reasons") or {}
     if reasons:
         lines.append("- 文稿未达标原因：" + "、".join(f"{reason} {count}" for reason, count in reasons.items()) + "。")

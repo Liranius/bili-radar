@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 from pathlib import Path
@@ -294,14 +295,17 @@ def test_reanalysis_archives_old_batch():
     try:
         run = Run.create(root / "runs", "测试", {})
         old = {"bvid": "BVA", "provenance": {"batch": "old-batch"}, "title": "旧"}
-        run.write_json("analysis/BVA.json", old)
-        old_bytes = (run.path / "analysis" / "BVA.json").read_bytes()
-        assert _record_reanalysis(run, "BVA", old, "new-batch") == "old-batch"
-        archived = run.path / "analysis" / "history" / "old-batch" / "BVA.json"
+        old_bytes = json.dumps(old, ensure_ascii=False, indent=2).encode("utf-8")
+        run.write_bytes("analysis/BVA.json", old_bytes)
+        assert _record_reanalysis(run, "BVA", old_bytes, old, "new-batch",
+                                  "collect-1") == "old-batch"
+        archived = next((run.path / "analysis" / "history" / "old-batch").glob("BVA-*.json"))
         assert archived.read_bytes() == old_bytes
+        assert archived.name.endswith(hashlib.sha256(old_bytes).hexdigest()[:12] + ".json")
         history = json.loads((run.path / "analysis" / "history.json").read_text(encoding="utf-8"))
         assert history["BVA"][0]["reanalyzed_from"] == "old-batch"
         assert history["BVA"][0]["batch"] == "new-batch"
+        assert history["BVA"][0]["collect_version"] == "collect-1"
         # 再次写入新分析后旧归档不变
         run.write_json("analysis/BVA.json", {"bvid": "BVA", "provenance": {"batch": "new-batch"}})
         assert archived.read_bytes() == old_bytes
@@ -335,21 +339,23 @@ def test_collect_archives_old_analysis_on_success_and_failure():
     try:
         run = _mini_collect(root, "batch-1")
         assert cli_main(["analyze", "--run-dir", str(run.path), "--collect"]) == 0
+        first = json.loads((run.path / "analysis" / "BV1000000001.json").read_text(encoding="utf-8"))
+        first_version = first["provenance"]["collect_version"]
         old_bytes = (run.path / "analysis" / "BV1000000001.json").read_bytes()
 
-        # 通过 → 通过：归档旧文件，新分析关联旧批次
-        run.write_json("analysis/out/BV1000000001.json",
-                       json.loads((run.path / "analysis" / "BV1000000001.json").read_text(encoding="utf-8")))
+        # 通过 → 通过：归档旧文件，新分析关联上一次收集版本
+        run.write_json("analysis/out/BV1000000001.json", first)
         run.record_execution("analyze_jobs", 0.1, success=True, batch="batch-2")
         assert cli_main(["analyze", "--run-dir", str(run.path), "--collect"]) == 0
         history = json.loads((run.path / "analysis" / "history.json").read_text(encoding="utf-8"))
         entry = history["BV1000000001"][-1]
-        assert entry["reanalyzed_from"] == "batch-1"
+        assert entry["reanalyzed_from"] == first_version
         assert entry["outcome"] == "accepted"
-        archived = next((run.path / "analysis" / "history").rglob("BV1000000001.json"))
+        archived = next((run.path / "analysis" / "history").rglob("BV1000000001-*.json"))
+        assert hashlib.sha256(archived.read_bytes()).hexdigest() == entry["old_sha256"]
         assert archived.read_bytes() == old_bytes
         new = json.loads((run.path / "analysis" / "BV1000000001.json").read_text(encoding="utf-8"))
-        assert new["provenance"]["reanalyzed_from"] == "batch-1"
+        assert new["provenance"]["reanalyzed_from"] == first_version
 
         # 通过 → 拒绝：旧归档仍在，当前报告不应再有通过的旧分析
         bad = json.loads((run.path / "analysis" / "BV1000000001.json").read_text(encoding="utf-8"))
@@ -366,6 +372,42 @@ def test_collect_archives_old_analysis_on_success_and_failure():
         report = (run.path / "report.md").read_text(encoding="utf-8")
         assert "通过 0 份" in report and "素材不足 1" in report
         assert (run.path / "analysis.jsonl").read_text(encoding="utf-8").strip() == ""
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_same_batch_three_collects_keep_distinct_versions():
+    root = ROOT / "data" / "_test_ranking_history_same_batch"
+    shutil.rmtree(root, ignore_errors=True)
+    try:
+        run = _mini_collect(root, "batch-1")
+        assert cli_main(["analyze", "--run-dir", str(run.path), "--collect"]) == 0
+        first_version = json.loads(
+            (run.path / "analysis" / "BV1000000001.json").read_text(encoding="utf-8")
+        )["provenance"]["collect_version"]
+        versions = [first_version]
+        for index in range(1, 3):
+            current = json.loads(
+                (run.path / "analysis" / "BV1000000001.json").read_text(encoding="utf-8"))
+            current["highlights"][0]["why"] = f"第 {index} 次修改"
+            # 使用紧凑 JSON，验证归档保留原始字节而不是重新序列化
+            (run.path / "analysis" / "BV1000000001.json").write_bytes(
+                json.dumps(current, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+            run.write_json("analysis/out/BV1000000001.json", current)
+            assert cli_main(["analyze", "--run-dir", str(run.path), "--collect"]) == 0
+            versions.append(json.loads(
+                (run.path / "analysis" / "BV1000000001.json").read_text(encoding="utf-8")
+            )["provenance"]["collect_version"])
+        history = json.loads((run.path / "analysis" / "history.json").read_text(encoding="utf-8"))
+        entries = history["BV1000000001"]
+        assert len(entries) == 2
+        assert len({entry["collect_version"] for entry in entries}) == 2
+        assert entries[0]["reanalyzed_from"] == versions[0]
+        assert entries[1]["reanalyzed_from"] == versions[1]
+        for entry in entries:
+            archive = run.path / entry["archived"]
+            assert hashlib.sha256(archive.read_bytes()).hexdigest() == entry["old_sha256"]
+        assert len(list((run.path / "analysis" / "history").rglob("BV1000000001-*.json"))) == 2
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
@@ -455,6 +497,38 @@ def test_known_up_name_is_redacted_from_job_and_exports():
             assert name not in text, relative
     finally:
         shutil.rmtree(root, ignore_errors=True)
+
+
+def test_ranking_handles_non_finite_and_bad_timestamps():
+    bad = [
+        {"bvid": "BV1000000003", "title": "毫秒", "duration": 60,
+         "pubdate": 1764000000000, "stat": {"view": 1}},
+        {"bvid": "BV1000000004", "title": "无穷", "duration": "Infinity", "stat": {"view": 1}},
+        {"bvid": "BV1000000005", "title": "无穷播放", "duration": 60,
+         "stat": {"view": "Infinity"}},
+        {"bvid": "BV1000000006", "title": "空统计", "duration": 60, "stat": {}},
+    ]
+    result = discover_ranking(FakeClient(_payload(bad)), RankingOptions(rid=0, limit=10))
+    coverage = result["coverage"]
+    assert coverage["candidate_count"] == 0
+    assert coverage["rejected"] == {"invalid_pubdate": 1, "duration_missing": 1,
+                                    "invalid_stat": 1, "stat_missing": 1}
+    assert coverage["returned"] == (coverage["candidate_count"]
+                                    + sum(coverage["rejected"].values())
+                                    + coverage["duplicates"])
+
+
+def test_short_name_rule_is_explicit():
+    from bili_radar.evidence import (redact_text, register_known_names, reset_known_names,
+                                     short_name_warnings)
+
+    reset_known_names()
+    register_known_names(["王"])
+    sent, _ = redact_text("王 的视频 @王")
+    assert "@王" not in sent
+    # 单字裸名与普通汉字无法可靠区分：不全文替换，但保留明确警告
+    assert "王 的视频" in sent
+    assert short_name_warnings()
 
 
 def test_stopped_run_cannot_enter_fetch(monkeypatch):

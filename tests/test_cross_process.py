@@ -403,6 +403,55 @@ def test_cross_process_duplicate_substring_positions():
         shutil.rmtree(root, ignore_errors=True)
 
 
+def test_cross_process_unverifiable_evidence_is_rejected():
+    cases = ("control", "missing", "empty", "mapping_missing", "mapping_wrong")
+    for case in cases:
+        root = ROOT / "data" / f"_test_cross_process_evidence_{case}"
+        shutil.rmtree(root, ignore_errors=True)
+        try:
+            run = Run.create(root / "runs", "证据", {})
+            title = "UP主：王｜王者荣耀新手教程"
+            run.write_json("videos.json", {"query": {"keyword": "AI"}, "videos": [
+                {"bvid": BV, "title": title, "author": "王", "duration_s": 60,
+                 "play": 100, "like": 10, "tags": [], "partition": "测试"}]})
+            assert _run("analyze", "--run-dir", str(run.path), "--emit-jobs").returncode == 0
+            evidence_path = run.path / "evidence" / f"{BV}.json"
+            evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+            title_item = next(item for item in evidence["items"] if item["source"] == "title")
+            data = json.loads((ROOT / "schemas/vectors/title-only.json").read_text(encoding="utf-8"))
+            data["bvid"] = BV
+            data["meta"]["title"] = title_item["sent_text"]
+            data["highlights"][0]["quote"] = title_item["sent_text"]
+            run.write_json(f"analysis/out/{BV}.json", data)
+            if case == "missing":
+                title_item.pop("original_text", None)
+            elif case == "empty":
+                title_item["original_text"] = ""
+            elif case == "mapping_missing":
+                title_item.pop("redactions", None)
+            elif case == "mapping_wrong":
+                title_item["redactions"] = [{"original": "李", "sent": "[UP短1]"}]
+            if case != "control":
+                evidence_path.write_text(json.dumps(evidence, ensure_ascii=False, indent=2),
+                                         encoding="utf-8")
+            collected = _run("analyze", "--run-dir", str(run.path), "--collect")
+            assert collected.returncode == 0, collected.stdout + collected.stderr
+            if case == "control":
+                assert "通过 1 条" in collected.stdout
+                assert (run.path / "analysis" / f"{BV}.json").exists()
+                continue
+            assert "通过 0 条" in collected.stdout
+            assert not (run.path / "analysis" / f"{BV}.json").exists()
+            assert any((run.path / kind / f"{BV}.json").exists()
+                       for kind in ("rejected", "insufficient"))
+            assert _run("report", "--run-dir", str(run.path), "--format", "md,jsonl").returncode == 0
+            report = (run.path / "report.md").read_text(encoding="utf-8")
+            assert "A4 非标题证据：**0/1**" in report
+            assert (run.path / "analysis.jsonl").read_text(encoding="utf-8").strip() == ""
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+
 def test_cross_process_same_batch_three_collects():
     root = ROOT / "data" / "_test_cross_process_history"
     shutil.rmtree(root, ignore_errors=True)

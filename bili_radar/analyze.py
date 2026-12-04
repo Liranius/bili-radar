@@ -134,8 +134,8 @@ def match_quote(quote: str, item: dict) -> Optional[dict]:
     actual = item["sent_text"][start:end]
     original = _inverse_redactions(actual, item)
     original_text = str(item.get("original_text") or "")
-    if original_text and original not in original_text:
-        # 无法逆映射回本地原文的引文不能标记 verified
+    if not original_text or original not in original_text:
+        # 原始证据缺失/为空，或逆映射后无法确认原文，不能标记 verified
         return None
     return {"quote": original, "match": match, "sent_quote": actual,
             "sent_span": [start, end]}

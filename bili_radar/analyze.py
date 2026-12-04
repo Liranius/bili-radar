@@ -275,10 +275,10 @@ def _stale_transcript_items(items: dict[str, dict], transcript: dict) -> list[st
             covered.sort(key=lambda segment: segment["start"])
             if (covered and abs(covered[0]["start"] - start) <= 0.05
                     and abs(covered[-1]["end"] - end) <= 0.05):
-                current = " ".join(_apply_redactions(segment["text"],
-                                                     item.get("redactions") or [])
-                                   for segment in covered)
+                # 必须按任务书相同的合并顺序拼回原文，再整体应用映射；
+                # 逐段脱敏会看不到跨段的“UP主：王”身份语境。
                 raw = " ".join(segment["text"] for segment in covered)
+                current = _apply_redactions(raw, item.get("redactions") or [])
                 # 脱敏后文本相同不代表原句相同：还必须能对上本地原文
                 if sent_text and sent_text in current and original in raw:
                     matched = True

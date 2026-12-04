@@ -307,17 +307,57 @@ def _num(value: Any) -> str:
 
 
 def _display_quote(claim: dict, item: dict | None) -> str:
+    """把正式分析里的原始引文映射回脱敏展示文本。
+
+    先按证据的 original_text 定位引文区间，再只替换与该区间相交的昵称/URL
+    出现位置；不能用全局原字替换，否则普通同字会被误伤，部分引文也会漏脱敏。
+    """
+
     quote = str(claim.get("quote") or "")
     if not item:
         return quote
+    original_text = str(item.get("original_text") or "")
+    if not original_text or quote not in original_text:
+        return quote
+    quote_start = original_text.find(quote)
+    quote_end = quote_start + len(quote)
+    replacements: list[tuple[int, int, str]] = []
     for redaction in item.get("redactions") or []:
+        original = str(redaction.get("original") or "")
+        sent = str(redaction.get("sent") or "")
         match = str(redaction.get("match") or "")
-        if match:
-            quote = quote.replace(match, str(redaction.get("prefix") or "")
-                                  + str(redaction.get("sent") or ""))
-        else:
-            quote = quote.replace(redaction.get("original", ""), redaction.get("sent", ""))
-    return quote
+        if match and original:
+            prefix = str(redaction.get("prefix") or "")
+            start = 0
+            while True:
+                found = original_text.find(match, start)
+                if found < 0:
+                    break
+                name_start = found + len(prefix)
+                replacements.append((name_start, name_start + len(original), sent))
+                start = found + len(match)
+        elif original:
+            start = 0
+            while True:
+                found = original_text.find(original, start)
+                if found < 0:
+                    break
+                replacements.append((found, found + len(original), sent))
+                start = found + len(original)
+    if not replacements:
+        return quote
+    pieces: list[str] = []
+    cursor = quote_start
+    for start, end, sent in sorted(replacements):
+        if end <= quote_start or start >= quote_end:
+            continue
+        start = max(start, quote_start)
+        end = min(end, quote_end)
+        pieces.append(original_text[cursor:start])
+        pieces.append(sent)
+        cursor = end
+    pieces.append(original_text[cursor:quote_end])
+    return "".join(pieces)
 
 
 def _sanitize_export(analysis: dict, items: dict[str, dict]) -> dict:

@@ -241,6 +241,85 @@ def test_cross_process_short_identity_full_chain():
             shutil.rmtree(root, ignore_errors=True)
 
 
+def test_cross_process_partial_quote_and_cross_segment_identity():
+    root = ROOT / "data" / "_test_cross_process_partial"
+    shutil.rmtree(root, ignore_errors=True)
+    try:
+        name, title = "王", "UP主：王｜王者荣耀新手教程"
+        run = Run.create(root / "runs", "部分引文", {})
+        run.write_json("videos.json", {"query": {"keyword": "AI"}, "videos": [
+            {"bvid": BV, "title": title, "author": name, "duration_s": 60,
+             "play": 100, "like": 10, "tags": [], "partition": "测试"}]})
+        segments = [{"page": 1, "start": 0.0, "end": 2.0, "text": "UP主："},
+                    {"page": 1, "start": 2.0, "end": 7.0, "text": "王｜王者荣耀新手教程"}]
+        for fill in range(8):
+            segments.append({"page": 1, "start": 7.0 + fill * 5.0,
+                             "end": 12.0 + fill * 5.0,
+                             "text": "补充内容" + chr(0xA000 + fill) * 20})
+        run.write_json(f"transcripts/{BV}.json", {
+            "source": "asr", "status": "ok",
+            "chars": sum(len(item["text"]) for item in segments),
+            "pages": [{"page": 1, "source": "asr", "duration_s": 60.0}],
+            "segments": segments,
+        })
+        assert _run("analyze", "--run-dir", str(run.path), "--emit-jobs").returncode == 0
+        evidence = json.loads((run.path / "evidence" / f"{BV}.json").read_text(encoding="utf-8"))
+        title_item = next(item for item in evidence["items"] if item["source"] == "title")
+        transcript_item = next(item for item in evidence["items"]
+                               if item["source"] == "transcript")
+        title_quote = "[UP短1]｜王者荣耀新手教程"
+        transcript_quote = transcript_item["sent_text"].split("UP主：", 1)[-1].strip()
+        assert title_quote in title_item["sent_text"]
+        assert transcript_quote.startswith("[UP短1]")
+        data = json.loads((ROOT / "schemas/vectors/title-only.json").read_text(encoding="utf-8"))
+        data["bvid"] = BV
+        data["evidence_level"] = "transcript"
+        data["meta"]["title"] = title_item["sent_text"]
+        data["highlights"] = [
+            {"claim_type": "title_claim", "evidence_source": "title",
+             "verification": "verified", "evidence_id": title_item["id"],
+             "quote": title_quote, "type": "insight", "strength": 3, "why": "标题部分引文"},
+            {"claim_type": "transcript_observation", "evidence_source": "transcript",
+             "verification": "verified", "evidence_id": transcript_item["id"],
+             "quote": transcript_quote,
+             "time_anchor": {"page": transcript_item["page"],
+                             "start_s": transcript_item["start_s"],
+                             "end_s": transcript_item["end_s"]},
+             "type": "insight", "strength": 3, "why": "跨段部分引文"},
+        ]
+        data["hook"] = {
+            "claim_type": "transcript_observation", "evidence_source": "transcript",
+            "verification": "verified", "evidence_id": transcript_item["id"],
+            "quote": transcript_quote,
+            "time_anchor": {"page": transcript_item["page"],
+                            "start_s": transcript_item["start_s"],
+                            "end_s": transcript_item["end_s"]},
+            "type": ["story"], "why": "跨段 Hook",
+        }
+        data["scores"]["hook"] = 7
+        run.write_json(f"analysis/out/{BV}.json", data)
+        collected = _run("analyze", "--run-dir", str(run.path), "--collect")
+        assert collected.returncode == 0, collected.stdout + collected.stderr
+        assert "通过 1 条" in collected.stdout
+        assert "单条引文失败 0 条" in collected.stdout
+        analysis = json.loads((run.path / "analysis" / f"{BV}.json").read_text(encoding="utf-8"))
+        transcript_claim = next(item for item in analysis["highlights"]
+                                if item["claim_type"] == "transcript_observation")
+        assert transcript_claim["quote"].startswith("王｜")
+        assert analysis["hook"]["quote"].startswith("王｜")
+        assert _run("report", "--run-dir", str(run.path), "--format", "md,csv,jsonl").returncode == 0
+        report = (run.path / "report.md").read_text(encoding="utf-8")
+        jsonl = [json.loads(line) for line in
+                 (run.path / "analysis.jsonl").read_text(encoding="utf-8").splitlines() if line]
+        assert "A4 非标题证据：**1/1**" in report
+        assert title_quote in report and title_quote in json.dumps(jsonl, ensure_ascii=False)
+        assert transcript_quote in report and transcript_quote in json.dumps(jsonl, ensure_ascii=False)
+        assert "[UP短1]" in report and "[UP短1]" in json.dumps(jsonl, ensure_ascii=False)
+        assert "UP主：王" not in report
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 def test_cross_process_same_batch_three_collects():
     root = ROOT / "data" / "_test_cross_process_history"
     shutil.rmtree(root, ignore_errors=True)

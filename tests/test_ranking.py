@@ -579,6 +579,38 @@ def test_transcript_reason_is_specific():
                               "pages": [{"page": 1, "source": "asr", "duration_s": 60}]}) == "below_a8_chars"
     assert transcript_reason({"source": "none", "status": "metadata_only",
                               "reason": "download_failed"}) == "download_failed"
+    assert transcript_reason({"source": "none", "status": "metadata_only",
+                              "reason": "too_few_chars", "raw_chars": 0}) == "no_text"
+    assert transcript_reason({"source": "none", "status": "metadata_only",
+                              "reason": "too_few_chars", "raw_chars": 50}) == "too_few_chars"
+
+
+def test_known_mapping_restores_short_names_and_incomplete_authors():
+    from bili_radar.evidence import (apply_known_mapping, known_mapping, redact_text,
+                                     restore_known_names)
+
+    apply_known_mapping({"names": {"叶小明": "[UP1]"},
+                         "short_names": {"王": "[UP短1]"}})
+    sent, _ = redact_text("作者：王｜教程，叶小明 出镜")
+    assert "作者：[UP短1]" in sent
+    assert "[UP1]" in sent
+
+    root = ROOT / "data" / "_test_ranking_mapping_merge"
+    shutil.rmtree(root, ignore_errors=True)
+    try:
+        run = Run.create(root / "runs", "映射", {})
+        run.write_json("videos.json", {"videos": [
+            {"bvid": "BV1000000001", "author": "王"},
+            {"bvid": "BV1000000002", "author": "叶小明"},
+        ]})
+        run.write_json("evidence/redaction_map.json",
+                       {"names": {"叶小明": "[UP1]"}, "short_names": {}})
+        restore_known_names(run)
+        mapping = known_mapping()
+        assert mapping["names"]["叶小明"] == "[UP1]"
+        assert mapping["short_names"]["王"] == "[UP短1]"
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def test_short_name_identity_context_is_redacted():

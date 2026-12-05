@@ -18,9 +18,10 @@ from typing import Any, Optional
 
 from . import schema as schema_lib
 from .asr import effective_metrics, has_transcript, valid_segments
-from .evidence import (build_evidence, known_mapping, reconstructs_transcript,
-                       reduce_for_sent_text, redact_text, refresh_stats, register_known_names,
-                       reset_known_names, restore_known_names, renumber_items, save_evidence)
+from .evidence import (build_evidence, known_mapping, known_name_leaks,
+                       reconstructs_transcript, reduce_for_sent_text, redact_text,
+                       refresh_stats, register_known_names, reset_known_names,
+                       restore_known_names, renumber_items, save_evidence)
 from .log import EventLog
 from .run import Run
 
@@ -665,6 +666,9 @@ def emit_jobs(run: Run, *, limit: int = 0, log: Optional[EventLog] = None,
             q13_skipped.append({"bvid": bvid, "reason": q13_reason})
             log.warn("analyze.q13_skip", f"{bvid}: {q13_reason}")
             continue
+        leaks = known_name_leaks(job_business_text(job))
+        if leaks:
+            raise RuntimeError(f"Q13 脱敏终检失败：{bvid} 任务书仍包含已知昵称 {leaks}")
         remaining_items -= len(evidence.get("items") or [])
         remaining_chars -= int(evidence.get("stats", {}).get("chars") or 0)
         save_evidence(run, evidence)

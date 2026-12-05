@@ -67,7 +67,8 @@ def main() -> int:
     out = Path(args.out) if args.out else run / "analysis" / "input-audit.json"
 
     counts = {
-        "videos": 0, "claims": 0, "quotes_in_sent": 0, "anchored_claims": 0,
+        "videos": 0, "claims": 0, "quotes_in_sent": 0, "quotes_mapping_ok": 0,
+        "anchored_claims": 0,
         "anchors_in_range": 0, "hook_claims": 0, "hooks_in_sent_range": 0,
         "structure_blocks": 0, "structure_covered": 0,
     }
@@ -85,6 +86,11 @@ def main() -> int:
             issues.append({"bvid": bvid, "type": "missing_analysis", "message": "缺少分析文件"})
             continue
         analysis = json.loads(analysis_path.read_text(encoding="utf-8"))
+        evidence_path = run / "evidence" / f"{bvid}.json"
+        evidence = (json.loads(evidence_path.read_text(encoding="utf-8"))
+                    if evidence_path.exists() else {})
+        evidence_items = {str(item.get("id")): item
+                          for item in evidence.get("items") or []}
         display = (analysis.get("provenance") or {}).get("display_quotes") or {}
         claims = [(f"highlights[{index}]", claim)
                   for index, claim in enumerate(analysis.get("highlights") or [])]
@@ -100,14 +106,32 @@ def main() -> int:
                 issues.append({"bvid": bvid, "type": "unsent_id", "evidence_id": eid,
                                "message": "引用了未发送的 E-ID"})
                 continue
-            quote = str((display.get(path) or {}).get("display_quote")
-                        or claim.get("quote") or "")
+            formal_quote = str(claim.get("quote") or "")
+            entry = display.get(path) or {}
+            quote = str(entry.get("display_quote") or formal_quote)
             quote_ok = bool(quote and quote in item["text"])
             if quote_ok:
                 counts["quotes_in_sent"] += 1
+                counts["quotes_mapping_ok"] += 1
             else:
                 issues.append({"bvid": bvid, "type": "quote_not_in_sent", "evidence_id": eid,
                                "message": "引文不在已发送片段里"})
+            if entry:
+                span = entry.get("sent_span") or []
+                if (len(span) != 2
+                        or not (0 <= int(span[0]) <= int(span[1]) <= len(item["text"]))
+                        or item["text"][int(span[0]):int(span[1])] != quote):
+                    issues.append({"bvid": bvid, "type": "display_span_mismatch",
+                                   "evidence_id": eid, "message": "展示引文与命中区间不一致"})
+                evidence_item = evidence_items.get(eid) or {}
+                expected = quote
+                for redaction in evidence_item.get("redactions") or []:
+                    expected = expected.replace(str(redaction.get("sent") or ""),
+                                                str(redaction.get("original") or ""))
+                if formal_quote != expected:
+                    issues.append({"bvid": bvid, "type": "quote_mapping_mismatch",
+                                   "evidence_id": eid,
+                                   "message": "正式原文与展示引文的逆映射不一致"})
             claim_type = str(claim.get("claim_type") or "")
             source = str(claim.get("evidence_source") or "")
             anchor = claim.get("time_anchor")

@@ -179,12 +179,14 @@ def transcribe_video(client: BiliClient, run: Run, video: dict, options: Transcr
                  f"{bvid} P{page.get('page')} {'ok' if 'result' in entry else entry.get('error')}")
 
     transcript = build_transcript(video, entries, options=options.asr)
+    raw_chars = int(transcript.get("chars") or 0)
     if transcript["chars"] < METADATA_ONLY_CHARS:
         reason = next((entry["error"].split("（")[0] for entry in entries if entry.get("error")),
                       "too_few_chars")
         detail = (f"仅取得 {transcript['chars']} 字（门槛 {METADATA_ONLY_CHARS} 字）；"
                   f"失败页：{'、'.join(entry['error'] for entry in entries if entry.get('error')) or '无'}")
-        transcript = metadata_only_transcript(video, reason, detail, pages=pages)
+        transcript = metadata_only_transcript(video, reason, detail, pages=pages,
+                                              raw_chars=raw_chars)
     run.write_json(f"transcripts/{bvid}.json", transcript)
     state = transcript_state(transcript)
     return {

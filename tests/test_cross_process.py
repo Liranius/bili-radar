@@ -452,6 +452,41 @@ def test_cross_process_unverifiable_evidence_is_rejected():
             shutil.rmtree(root, ignore_errors=True)
 
 
+def test_cross_process_mixed_names_and_incomplete_mapping():
+    root = ROOT / "data" / "_test_cross_process_mapping"
+    shutil.rmtree(root, ignore_errors=True)
+    try:
+        run = Run.create(root / "runs", "映射", {})
+        run.write_json("videos.json", {"query": {"keyword": "AI"}, "videos": [
+            {"bvid": BV, "title": "作者：王｜新手教程，叶小明 出镜", "author": "王",
+             "duration_s": 60, "play": 100, "like": 10, "tags": [], "partition": "测试"},
+            {"bvid": BV2, "title": "视频B", "author": "叶小明", "duration_s": 60,
+             "play": 100, "like": 10, "tags": [], "partition": "测试"},
+        ]})
+        assert _run("analyze", "--run-dir", str(run.path), "--emit-jobs").returncode == 0
+        job = (run.path / "analysis" / "jobs" / f"{BV}.final.md").read_text(encoding="utf-8")
+        evidence = json.loads((run.path / "evidence" / f"{BV}.json").read_text(encoding="utf-8"))
+        mapping = json.loads((run.path / "evidence" / "redaction_map.json").read_text(encoding="utf-8"))
+        assert mapping["short_names"]["王"] == "[UP短1]"
+        assert mapping["names"]["叶小明"] == "[UP1]"
+        for name in ("王", "叶小明"):
+            assert name not in job
+            for item in evidence["items"]:
+                assert name not in item["sent_text"]
+
+        # 历史不完整映射：删掉单字映射后重新生成，应补齐且保持多字编号
+        run.write_json("evidence/redaction_map.json", {"names": {"叶小明": "[UP1]"},
+                                                       "short_names": {}})
+        assert _run("analyze", "--run-dir", str(run.path), "--emit-jobs").returncode == 0
+        mapping = json.loads((run.path / "evidence" / "redaction_map.json").read_text(encoding="utf-8"))
+        assert mapping["names"]["叶小明"] == "[UP1]"
+        assert mapping["short_names"]["王"] == "[UP短1]"
+        job = (run.path / "analysis" / "jobs" / f"{BV}.final.md").read_text(encoding="utf-8")
+        assert "作者：王" not in job and "叶小明" not in job
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 def test_cross_process_same_batch_three_collects():
     root = ROOT / "data" / "_test_cross_process_history"
     shutil.rmtree(root, ignore_errors=True)

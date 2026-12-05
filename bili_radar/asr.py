@@ -276,7 +276,8 @@ def build_transcript(video: dict, page_entries: list[dict], *, options: AsrOptio
 
 
 def metadata_only_transcript(video: dict, reason: str, detail: str, *,
-                             pages: Optional[list[dict]] = None) -> dict:
+                             pages: Optional[list[dict]] = None,
+                             raw_chars: int = 0) -> dict:
     pages = pages if pages is not None else (video.get("pages") or [])
     return {
         "bvid": video.get("bvid"),
@@ -287,6 +288,7 @@ def metadata_only_transcript(video: dict, reason: str, detail: str, *,
         "detail": detail,
         "segments": [],
         "chars": 0,
+        "raw_chars": int(raw_chars or 0),
         "coverage": 0.0,
         "warnings": [detail],
         "pages": [
@@ -392,6 +394,8 @@ def transcript_reason(transcript: dict, *, min_chars: int = MIN_CHARS,
         return "not_collected"
     metrics = effective_metrics(transcript)
     stored = str(transcript.get("reason") or "")
+    if stored == "too_few_chars":
+        return "too_few_chars" if int(transcript.get("raw_chars") or 0) > 0 else "no_text"
     if stored:
         return stored
     if transcript.get("status") == "metadata_only":

@@ -60,6 +60,9 @@ def apply_known_mapping(mapping: dict) -> None:
         else:
             _KNOWN_NAMES.add(name)
             _NAME_TOKENS[name] = token
+    for name, token in (mapping.get("short_names") or {}).items():
+        _SHORT_NAMES.add(name)
+        _SHORT_TOKENS[name] = token
     if not _NAME_TOKENS:
         ordered = sorted(_KNOWN_NAMES, key=lambda name: (-len(name), name))
         _NAME_TOKENS.update({name: f"[UP{index}]"
@@ -67,6 +70,37 @@ def apply_known_mapping(mapping: dict) -> None:
     if not _SHORT_TOKENS:
         _SHORT_TOKENS.update({name: f"[UP短{index}]"
                               for index, name in enumerate(sorted(_SHORT_NAMES), start=1)})
+
+
+def _next_token(tokens: dict[str, str], prefix: str) -> str:
+    used = set()
+    for token in tokens.values():
+        if token.startswith(prefix) and token.endswith("]"):
+            suffix = token[len(prefix):-1]
+            if suffix.isdigit():
+                used.add(int(suffix))
+    index = 1
+    while index in used:
+        index += 1
+    return f"{prefix}{index}]"
+
+
+def _merge_authors(run: Run) -> None:
+    """把冻结榜单里的作者补进映射，已有编号保持不变。"""
+
+    payload = run.read_json("videos.json", {}) or {}
+    authors = {str(video.get("author") or "").strip()
+               for video in payload.get("videos") or []}
+    for name in sorted(authors):
+        if not name:
+            continue
+        if len(name) == 1:
+            if name not in _SHORT_TOKENS:
+                _SHORT_NAMES.add(name)
+                _SHORT_TOKENS[name] = _next_token(_SHORT_TOKENS, "[UP短")
+        elif name not in _NAME_TOKENS:
+            _KNOWN_NAMES.add(name)
+            _NAME_TOKENS[name] = _next_token(_NAME_TOKENS, "[UP")
 
 
 def known_mapping() -> dict:
@@ -80,6 +114,8 @@ def restore_known_names(run: Run) -> None:
     mapping = run.read_json("evidence/redaction_map.json", {}) or {}
     if mapping:
         apply_known_mapping(mapping)
+        _merge_authors(run)
+        run.write_json("evidence/redaction_map.json", known_mapping())
         return
     recovered: dict[str, str] = {}
     for path in sorted((run.path / "evidence").glob("*.json")):
@@ -98,9 +134,12 @@ def restore_known_names(run: Run) -> None:
                                        if not token.startswith("[UP短")},
                              "short_names": {name: token for name, token in recovered.items()
                                              if token.startswith("[UP短")}})
+        _merge_authors(run)
         run.write_json("evidence/redaction_map.json", known_mapping())
         return
     reset_known_names()
+    _merge_authors(run)
+    run.write_json("evidence/redaction_map.json", known_mapping())
 
 
 def reset_known_names() -> None:
@@ -113,6 +152,20 @@ def reset_known_names() -> None:
 def short_name_warnings() -> list[str]:
     return [f"单字昵称仅在明确身份语境（@/UP主/作者）脱敏，裸字保留：{name}"
             for name in sorted(_SHORT_NAMES)]
+
+
+def known_name_leaks(text: str) -> list[str]:
+    """返回仍以明确身份形式出现的已知昵称，供 Q13 终检拒绝。"""
+
+    leaks: list[str] = []
+    for name in sorted(_KNOWN_NAMES, key=lambda item: (-len(item), item)):
+        if name in text:
+            leaks.append(name)
+    for name in sorted(_SHORT_NAMES):
+        pattern = re.compile(rf"(?i)(?:@|(?:up主|up|作者|by)\s*[：:]\s*){re.escape(name)}")
+        if pattern.search(text):
+            leaks.append(name)
+    return leaks
 MAX_EXCERPT = 120
 MAX_ITEMS = 8
 MAX_RUN_ITEMS = 40
@@ -583,6 +636,10 @@ def build_evidence(run: Run, video: dict, *, keyword: Optional[str] = None,
     sources: dict[str, int] = {}
     for item in items:
         sources[item["source"]] = sources.get(item["source"], 0) + 1
+    leaks = sorted({name for item in items
+                    for name in known_name_leaks(str(item.get("sent_text") or ""))})
+    if leaks:
+        raise RuntimeError(f"Q13 脱敏终检失败：任务书仍包含已知昵称 {leaks}")
 
     return {
         "bvid": bvid,

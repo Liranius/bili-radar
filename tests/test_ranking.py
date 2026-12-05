@@ -651,6 +651,34 @@ def test_audit_rejects_forged_formal_quote():
         shutil.rmtree(root, ignore_errors=True)
 
 
+def test_audit_rejects_missing_mapping_and_evidence():
+    root = ROOT / "data" / "_test_audit_missing"
+    shutil.rmtree(root, ignore_errors=True)
+    try:
+        (root / "analysis" / "jobs").mkdir(parents=True)
+        (root / "evidence").mkdir(parents=True)
+        (root / "analysis" / "jobs" / "BV1000000001.final.md").write_text(
+            "- [E0] source=title | 标题\n", encoding="utf-8")
+        (root / "analysis" / "BV1000000001.json").write_text(json.dumps({
+            "bvid": "BV1000000001",
+            "highlights": [{"claim_type": "title_claim", "evidence_source": "title",
+                            "evidence_id": "E0", "quote": "标题"}],
+            "hook": None,
+        }, ensure_ascii=False), encoding="utf-8")
+        out = root / "audit.json"
+        result = subprocess.run([sys.executable, "tools/audit_analysis_inputs.py",
+                                 str(root), "--out", str(out)], cwd=ROOT,
+                                capture_output=True, text=True, encoding="utf-8")
+        assert result.returncode == 1
+        payload = json.loads(out.read_text(encoding="utf-8"))
+        types = {issue["type"] for issue in payload["issues"]}
+        assert "legacy_unverified" in types
+        assert "evidence_missing" in types
+        assert payload["counts"]["quotes_mapping_ok"] == 0
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 def test_short_name_identity_context_is_redacted():
     from bili_radar.evidence import redact_text, register_known_names, reset_known_names
 

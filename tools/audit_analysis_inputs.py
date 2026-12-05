@@ -65,8 +65,16 @@ def main() -> int:
                         help="formal=正式分析严格校验展示映射；raw=未收集模型输出")
     args = parser.parse_args()
     run = Path(args.run)
-    analysis_dir = Path(args.analysis_dir) if args.analysis_dir else run / "analysis"
-    out = Path(args.out) if args.out else run / "analysis" / "input-audit.json"
+    if args.analysis_dir:
+        analysis_dir = Path(args.analysis_dir)
+    else:
+        analysis_dir = run / "analysis" / ("out" if args.mode == "raw" else "")
+    if args.out:
+        out = Path(args.out)
+    elif args.mode == "raw":
+        out = run / "analysis" / "input-audit-raw.json"
+    else:
+        out = run / "analysis" / "input-audit.json"
 
     counts = {
         "videos": 0, "claims": 0, "quotes_in_sent": 0, "quotes_mapping_ok": 0,
@@ -276,6 +284,7 @@ def main() -> int:
     result = {
         "method": "只读取 analysis/jobs/*.final.md；引文/锚点/结构逐条核对",
         "mode": args.mode,
+        "mapping_applicable": args.mode == "formal",
         "analysis_dir": str(analysis_dir),
         "files": files,
         "counts": counts,

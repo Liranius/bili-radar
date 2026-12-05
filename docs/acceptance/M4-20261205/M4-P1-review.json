@@ -1,0 +1,185 @@
+{
+  "run_id": "archive-673a087e61",
+  "records": [
+    {
+      "rank": 2,
+      "bvid": "BV1E5ADC8430",
+      "duration": 171.050667,
+      "windows": [
+        [
+          "开头",
+          0,
+          30
+        ],
+        [
+          "中段",
+          68.42026680000001,
+          102.6304002
+        ],
+        [
+          "结尾",
+          141.050667,
+          171.050667
+        ]
+      ],
+      "page": 1,
+      "review_type": "language_classification",
+      "classification": "N",
+      "review_confirmed": true,
+      "language_span": null
+    },
+    {
+      "rank": 5,
+      "bvid": "BV1A2BFDBBB9",
+      "duration": 315.733333,
+      "windows": [
+        [
+          "开头",
+          0,
+          30
+        ],
+        [
+          "中段",
+          126.2933332,
+          189.4399998
+        ],
+        [
+          "结尾",
+          285.733333,
+          315.733333
+        ]
+      ],
+      "page": 1,
+      "review_type": "language_classification",
+      "classification": "M",
+      "review_confirmed": true,
+      "language_span": [
+        3,
+        291
+      ]
+    },
+    {
+      "rank": 6,
+      "bvid": "BV1D424E49D9",
+      "duration": 256.486667,
+      "windows": [
+        [
+          "开头",
+          0,
+          30
+        ],
+        [
+          "中段",
+          102.59466680000001,
+          153.8920002
+        ],
+        [
+          "结尾",
+          226.486667,
+          256.486667
+        ]
+      ],
+      "page": 1,
+      "review_type": "language_classification",
+      "classification": "N",
+      "review_confirmed": true,
+      "language_span": null
+    },
+    {
+      "rank": 8,
+      "bvid": "BV186FB6A544",
+      "duration": 741.879002,
+      "windows": [
+        [
+          "开头疑点",
+          0,
+          5.7
+        ],
+        [
+          "中段抽查",
+          370.72,
+          375.34
+        ],
+        [
+          "后段抽查",
+          667.09,
+          675.77
+        ],
+        [
+          "后文对照",
+          678.69,
+          682.33
+        ],
+        [
+          "片尾抽查",
+          728.7,
+          737.04
+        ]
+      ],
+      "page": 1,
+      "review_type": "transcript_quality",
+      "classification": "L",
+      "quality_review": "pass",
+      "review_confirmed": true,
+      "clip_reviews": [
+        {
+          "id": "E1",
+          "page": 1,
+          "start_s": 0,
+          "end_s": 5.7,
+          "segment_numbers": [
+            1,
+            2
+          ],
+          "result": "material"
+        },
+        {
+          "id": "E2",
+          "page": 1,
+          "start_s": 370.72,
+          "end_s": 375.34,
+          "segment_numbers": [
+            164,
+            165
+          ],
+          "result": "match"
+        },
+        {
+          "id": "E3",
+          "page": 1,
+          "start_s": 667.09,
+          "end_s": 675.77,
+          "segment_numbers": [
+            317,
+            318
+          ],
+          "result": "match"
+        },
+        {
+          "id": "context",
+          "page": 1,
+          "start_s": 678.69,
+          "end_s": 682.33,
+          "segment_numbers": [
+            321
+          ],
+          "result": "match"
+        },
+        {
+          "id": "tail",
+          "page": 1,
+          "start_s": 728.7,
+          "end_s": 737.04,
+          "segment_numbers": [
+            347,
+            348,
+            349,
+            350
+          ],
+          "result": "material"
+        }
+      ]
+    }
+  ],
+  "public_summary": true
+}

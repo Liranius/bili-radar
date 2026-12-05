@@ -395,7 +395,11 @@ def transcript_reason(transcript: dict, *, min_chars: int = MIN_CHARS,
     metrics = effective_metrics(transcript)
     stored = str(transcript.get("reason") or "")
     if stored == "too_few_chars":
-        return "too_few_chars" if int(transcript.get("raw_chars") or 0) > 0 else "no_text"
+        raw = transcript.get("raw_chars")
+        if raw is None:
+            # 历史格式没有 raw_chars：保留原原因，不能推断为零文本
+            return "too_few_chars"
+        return "too_few_chars" if int(raw) > 0 else "no_text"
     if stored:
         return stored
     if transcript.get("status") == "metadata_only":

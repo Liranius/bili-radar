@@ -110,17 +110,23 @@ def main() -> int:
             entry = display.get(path) or {}
             quote = str(entry.get("display_quote") or formal_quote)
             quote_ok = bool(quote and quote in item["text"])
+            mapping_ok = quote_ok
             if quote_ok:
                 counts["quotes_in_sent"] += 1
-                counts["quotes_mapping_ok"] += 1
             else:
                 issues.append({"bvid": bvid, "type": "quote_not_in_sent", "evidence_id": eid,
                                "message": "引文不在已发送片段里"})
             if entry:
+                if str(entry.get("quote") or "") != formal_quote:
+                    mapping_ok = False
+                    issues.append({"bvid": bvid, "type": "quote_record_mismatch",
+                                   "evidence_id": eid,
+                                   "message": "独立映射保存的原始引文与正式引文不一致"})
                 span = entry.get("sent_span") or []
                 if (len(span) != 2
                         or not (0 <= int(span[0]) <= int(span[1]) <= len(item["text"]))
                         or item["text"][int(span[0]):int(span[1])] != quote):
+                    mapping_ok = False
                     issues.append({"bvid": bvid, "type": "display_span_mismatch",
                                    "evidence_id": eid, "message": "展示引文与命中区间不一致"})
                 evidence_item = evidence_items.get(eid) or {}
@@ -128,10 +134,19 @@ def main() -> int:
                 for redaction in evidence_item.get("redactions") or []:
                     expected = expected.replace(str(redaction.get("sent") or ""),
                                                 str(redaction.get("original") or ""))
+                original_text = str(evidence_item.get("original_text") or "")
                 if formal_quote != expected:
+                    mapping_ok = False
                     issues.append({"bvid": bvid, "type": "quote_mapping_mismatch",
                                    "evidence_id": eid,
                                    "message": "正式原文与展示引文的逆映射不一致"})
+                if not original_text or expected not in original_text:
+                    mapping_ok = False
+                    issues.append({"bvid": bvid, "type": "quote_original_missing",
+                                   "evidence_id": eid,
+                                   "message": "逆映射引文无法回查证据 original_text"})
+            if mapping_ok:
+                counts["quotes_mapping_ok"] += 1
             claim_type = str(claim.get("claim_type") or "")
             source = str(claim.get("evidence_source") or "")
             anchor = claim.get("time_anchor")

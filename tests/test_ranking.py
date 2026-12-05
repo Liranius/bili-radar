@@ -583,6 +583,10 @@ def test_transcript_reason_is_specific():
                               "reason": "too_few_chars", "raw_chars": 0}) == "no_text"
     assert transcript_reason({"source": "none", "status": "metadata_only",
                               "reason": "too_few_chars", "raw_chars": 50}) == "too_few_chars"
+    assert transcript_reason({"source": "none", "status": "metadata_only",
+                              "reason": "too_few_chars"}) == "too_few_chars"
+    assert transcript_reason({"source": "none", "status": "metadata_only",
+                              "reason": "too_few_chars", "raw_chars": None}) == "too_few_chars"
 
 
 def test_known_mapping_restores_short_names_and_incomplete_authors():
@@ -609,6 +613,40 @@ def test_known_mapping_restores_short_names_and_incomplete_authors():
         mapping = known_mapping()
         assert mapping["names"]["叶小明"] == "[UP1]"
         assert mapping["short_names"]["王"] == "[UP短1]"
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_audit_rejects_forged_formal_quote():
+    root = ROOT / "data" / "_test_audit_forged"
+    shutil.rmtree(root, ignore_errors=True)
+    try:
+        (root / "analysis" / "jobs").mkdir(parents=True)
+        (root / "evidence").mkdir(parents=True)
+        job = "- [E0] source=title | 标题\n"
+        (root / "analysis" / "jobs" / "BV1000000001.final.md").write_text(
+            job, encoding="utf-8")
+        (root / "evidence" / "BV1000000001.json").write_text(json.dumps({
+            "items": [{"id": "E0", "source": "title", "sent_text": "标题",
+                       "original_text": "标题", "redactions": []}]}, ensure_ascii=False),
+            encoding="utf-8")
+        (root / "analysis" / "BV1000000001.json").write_text(json.dumps({
+            "bvid": "BV1000000001",
+            "highlights": [{"claim_type": "title_claim", "evidence_source": "title",
+                            "evidence_id": "E0", "quote": "伪造引文"}],
+            "hook": None,
+            "provenance": {"display_quotes": {"highlights[0]": {
+                "quote": "标题", "display_quote": "标题", "sent_span": [0, 2]}}},
+        }, ensure_ascii=False), encoding="utf-8")
+        out = root / "audit.json"
+        result = subprocess.run([sys.executable, "tools/audit_analysis_inputs.py",
+                                 str(root), "--out", str(out)], cwd=ROOT,
+                                capture_output=True, text=True, encoding="utf-8")
+        assert result.returncode == 1
+        payload = json.loads(out.read_text(encoding="utf-8"))
+        assert any(issue["type"] in ("quote_record_mismatch", "quote_mapping_mismatch")
+                   for issue in payload["issues"])
+        assert payload["counts"]["quotes_mapping_ok"] == 0
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

@@ -384,6 +384,27 @@ def has_transcript(transcript: dict) -> bool:
     return effective_metrics(transcript)["segments"] > 0
 
 
+def transcript_reason(transcript: dict, *, min_chars: int = MIN_CHARS,
+                      min_coverage: float = MIN_COVERAGE) -> str:
+    """Why A8 is not met: no_text / too_few_chars / below_a8_chars / below_a8_coverage / failure."""
+
+    if not transcript:
+        return "not_collected"
+    metrics = effective_metrics(transcript)
+    stored = str(transcript.get("reason") or "")
+    if stored:
+        return stored
+    if transcript.get("status") == "metadata_only":
+        return "metadata_only"
+    if metrics["chars"] == 0:
+        return "no_text"
+    if metrics["chars"] < min_chars:
+        return "below_a8_chars"
+    if metrics["coverage"] < min_coverage:
+        return "below_a8_coverage"
+    return ""
+
+
 def transcript_state(transcript: dict, *, min_chars: int = MIN_CHARS,
                      min_coverage: float = MIN_COVERAGE) -> str:
     """ok=有达标文稿；metadata_only=明确失败；none=未采集。按实际文段判定。"""

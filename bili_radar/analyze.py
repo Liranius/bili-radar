@@ -18,9 +18,9 @@ from typing import Any, Optional
 
 from . import schema as schema_lib
 from .asr import effective_metrics, has_transcript, valid_segments
-from .evidence import (build_evidence, reconstructs_transcript, reduce_for_sent_text,
-                       redact_text, refresh_stats, register_known_names, reset_known_names,
-                       renumber_items, save_evidence)
+from .evidence import (build_evidence, known_mapping, reconstructs_transcript,
+                       reduce_for_sent_text, redact_text, refresh_stats, register_known_names,
+                       reset_known_names, restore_known_names, renumber_items, save_evidence)
 from .log import EventLog
 from .run import Run
 
@@ -555,9 +555,11 @@ def _transcript_note(transcript: dict) -> str:
 
 def build_job(run: Run, video: dict, evidence: dict, transcript: dict, schema_text: str) -> str:
     bvid = video.get("bvid")
-    reset_known_names()
-    register_known_names([str(item.get("author") or "")
-                          for item in (run.read_json("videos.json", {}) or {}).get("videos") or []])
+    restore_known_names(run)
+    if not known_mapping()["names"] and not known_mapping()["short_names"]:
+        register_known_names([str(item.get("author") or "")
+                              for item in (run.read_json("videos.json", {}) or {}).get("videos") or []])
+        run.write_json("evidence/redaction_map.json", known_mapping())
     safe_title, _ = redact_text(str(video.get("title") or ""))
     safe_partition, _ = redact_text(str(video.get("partition") or ""))
     safe_tags = [redact_text(str(tag))[0] for tag in video.get("tags") or []]

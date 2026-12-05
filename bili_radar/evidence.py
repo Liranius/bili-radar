@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any, Optional
 
@@ -19,12 +20,24 @@ MENTION_RE = re.compile(r"@[\w\u4e00-\u9fa5\-]{1,24}")
 URL_RE = re.compile(r"https?://[^\s，。！？；]+")
 _KNOWN_NAMES: set[str] = set()
 _SHORT_NAMES: set[str] = set()
+_NAME_TOKENS: dict[str, str] = {}
+_SHORT_TOKENS: dict[str, str] = {}
+
+
+def _assign_tokens() -> None:
+    # 同长度昵称必须按名称本身排序，不能依赖 set 的哈希顺序
+    ordered = sorted(_KNOWN_NAMES, key=lambda name: (-len(name), name))
+    _NAME_TOKENS.clear()
+    _NAME_TOKENS.update({name: f"[UP{index}]" for index, name in enumerate(ordered, start=1)})
+    _SHORT_TOKENS.clear()
+    _SHORT_TOKENS.update({name: f"[UP短{index}]"
+                          for index, name in enumerate(sorted(_SHORT_NAMES), start=1)})
 
 
 def register_known_names(names: list[str] | tuple[str, ...] | set[str]) -> None:
     """登记本文运行已明确知道的 UP 昵称，供正文脱敏使用。
 
-    单字昵称只在 @ 形式下脱敏（与普通汉字无法可靠区分），并记录警告。
+    同长度昵称按名称稳定排序；单字昵称只在明确身份语境下脱敏。
     """
 
     for name in names:
@@ -33,11 +46,68 @@ def register_known_names(names: list[str] | tuple[str, ...] | set[str]) -> None:
             _KNOWN_NAMES.add(text)
         elif len(text) == 1:
             _SHORT_NAMES.add(text)
+    _assign_tokens()
+
+
+def apply_known_mapping(mapping: dict) -> None:
+    """复用已持久化的编号，避免报告/导出重新编号。"""
+
+    reset_known_names()
+    for name, token in (mapping.get("names") or {}).items():
+        if token.startswith("[UP短"):
+            _SHORT_NAMES.add(name)
+            _SHORT_TOKENS[name] = token
+        else:
+            _KNOWN_NAMES.add(name)
+            _NAME_TOKENS[name] = token
+    if not _NAME_TOKENS:
+        ordered = sorted(_KNOWN_NAMES, key=lambda name: (-len(name), name))
+        _NAME_TOKENS.update({name: f"[UP{index}]"
+                             for index, name in enumerate(ordered, start=1)})
+    if not _SHORT_TOKENS:
+        _SHORT_TOKENS.update({name: f"[UP短{index}]"
+                              for index, name in enumerate(sorted(_SHORT_NAMES), start=1)})
+
+
+def known_mapping() -> dict:
+    return {"names": dict(sorted(_NAME_TOKENS.items())),
+            "short_names": dict(sorted(_SHORT_TOKENS.items()))}
+
+
+def restore_known_names(run: Run) -> None:
+    """恢复本次运行已保存的脱敏编号；旧运行从证据映射回推。"""
+
+    mapping = run.read_json("evidence/redaction_map.json", {}) or {}
+    if mapping:
+        apply_known_mapping(mapping)
+        return
+    recovered: dict[str, str] = {}
+    for path in sorted((run.path / "evidence").glob("*.json")):
+        try:
+            evidence = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for item in evidence.get("items") or []:
+            for redaction in item.get("redactions") or []:
+                original = str(redaction.get("original") or "")
+                sent = str(redaction.get("sent") or "")
+                if original and sent.startswith("[UP"):
+                    recovered[original] = sent
+    if recovered:
+        apply_known_mapping({"names": {name: token for name, token in recovered.items()
+                                       if not token.startswith("[UP短")},
+                             "short_names": {name: token for name, token in recovered.items()
+                                             if token.startswith("[UP短")}})
+        run.write_json("evidence/redaction_map.json", known_mapping())
+        return
+    reset_known_names()
 
 
 def reset_known_names() -> None:
     _KNOWN_NAMES.clear()
     _SHORT_NAMES.clear()
+    _NAME_TOKENS.clear()
+    _SHORT_TOKENS.clear()
 
 
 def short_name_warnings() -> list[str]:
@@ -98,21 +168,23 @@ def redact_text(text: str) -> tuple[str, list[dict]]:
 
     sent = MENTION_RE.sub(replace_mention, text)
     sent = URL_RE.sub(replace_link, sent)
+    if (_KNOWN_NAMES or _SHORT_NAMES) and not (_NAME_TOKENS or _SHORT_TOKENS):
+        _assign_tokens()
     # 已明确知道的 UP 昵称即使不带 @，出现在标题/正文里也要脱敏
-    for index, name in enumerate(sorted(_KNOWN_NAMES, key=len, reverse=True), start=1):
+    for name in sorted(_KNOWN_NAMES, key=lambda item: (-len(item), item)):
         if name and name in sent:
-            token = f"[UP{index}]"
+            token = _NAME_TOKENS.get(name) or f"[UP{sorted(_KNOWN_NAMES).index(name) + 1}]"
             sent = sent.replace(name, token)
             redactions.append({"original": name, "sent": token})
 
     # 单字昵称不做全文替换，但在明确身份语境（UP主/作者/UP/By）下必须脱敏
-    for index, name in enumerate(sorted(_SHORT_NAMES), start=1):
+    for name in sorted(_SHORT_NAMES):
         if not name:
             continue
         pattern = re.compile(rf"(?i)((?:up主|up|作者|by)\s*[：:]\s*){re.escape(name)}")
         if not pattern.search(sent):
             continue
-        token = f"[UP短{index}]"
+        token = _SHORT_TOKENS.get(name) or f"[UP短{sorted(_SHORT_NAMES).index(name) + 1}]"
 
         def replace_identity(match: re.Match, token: str = token, name: str = name) -> str:
             redactions.append({"original": name, "sent": token,
@@ -438,8 +510,11 @@ def build_evidence(run: Run, video: dict, *, keyword: Optional[str] = None,
     bvid = str(video.get("bvid") or "")
     payload = run.read_json("videos.json", {}) or {}
     keyword = keyword if keyword is not None else str((payload.get("query") or {}).get("keyword") or "")
-    reset_known_names()
-    register_known_names([str(item.get("author") or "") for item in payload.get("videos") or []])
+    restore_known_names(run)
+    if not (_KNOWN_NAMES or _SHORT_NAMES):
+        register_known_names([str(item.get("author") or "")
+                              for item in payload.get("videos") or []])
+    run.write_json("evidence/redaction_map.json", known_mapping())
     enrich = run.read_json(f"enrich/{bvid}.json", {}) or {}
 
     items: list[dict] = []

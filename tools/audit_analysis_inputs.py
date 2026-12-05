@@ -13,26 +13,24 @@ import json
 import sys
 from pathlib import Path
 
-ANCHOR_RE = None
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from bili_radar.analyze import job_sent_items
 
 
 def _parse_sent(job_text: str) -> dict[str, dict]:
+    """复用正式收集的任务书解析器，标题中的 ' | ' 属于文本。"""
+
     sent: dict[str, dict] = {}
-    for line in job_text.splitlines():
-        if not line.startswith("- [E"):
-            continue
-        eid = line.split("]")[0][3:]
-        rest = line.split("] ", 1)[1]
-        parts = rest.split(" | ", 2)
-        record = {"source": parts[0].removeprefix("source="), "text": parts[-1],
-                  "anchor": None, "time_s": None}
-        if len(parts) == 3 and parts[1].startswith("P"):
-            page, span = parts[1].split(" ", 1)
-            start, end = span.rstrip("s").split("–")
-            record["anchor"] = {"page": int(page[1:]), "start": float(start), "end": float(end)}
-        elif len(parts) == 3 and parts[1].startswith("时间："):
-            record["time_s"] = float(parts[1].removeprefix("时间：").rstrip("s"))
-        sent[eid] = record
+    for eid, record in job_sent_items(job_text).items():
+        anchor = None
+        if record.get("source") == "transcript" and "start_s" in record:
+            anchor = {"page": record["page"], "start": record["start_s"],
+                      "end": record["end_s"]}
+        sent[eid] = {"source": record.get("source"), "text": record.get("text") or "",
+                     "anchor": anchor, "time_s": record.get("time_s")}
     return sent
 
 
@@ -87,12 +85,14 @@ def main() -> int:
             issues.append({"bvid": bvid, "type": "missing_analysis", "message": "缺少分析文件"})
             continue
         analysis = json.loads(analysis_path.read_text(encoding="utf-8"))
-        claims = list(analysis.get("highlights") or [])
+        display = (analysis.get("provenance") or {}).get("display_quotes") or {}
+        claims = [(f"highlights[{index}]", claim)
+                  for index, claim in enumerate(analysis.get("highlights") or [])]
         hook = analysis.get("hook")
         if hook:
-            claims.append(hook)
+            claims.append(("hook", hook))
             counts["hook_claims"] += 1
-        for claim in claims:
+        for path, claim in claims:
             counts["claims"] += 1
             eid = str(claim.get("evidence_id") or "")
             item = sent.get(eid)
@@ -100,7 +100,8 @@ def main() -> int:
                 issues.append({"bvid": bvid, "type": "unsent_id", "evidence_id": eid,
                                "message": "引用了未发送的 E-ID"})
                 continue
-            quote = str(claim.get("quote") or "")
+            quote = str((display.get(path) or {}).get("display_quote")
+                        or claim.get("quote") or "")
             quote_ok = bool(quote and quote in item["text"])
             if quote_ok:
                 counts["quotes_in_sent"] += 1

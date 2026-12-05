@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -541,6 +544,41 @@ def test_ranking_rejects_null_or_empty_view_and_infinite_duration():
     result = discover_ranking(FakeClient(_payload(bad)), RankingOptions(rid=0, limit=10))
     assert result["coverage"]["candidate_count"] == 0
     assert result["coverage"]["rejected"] == {"invalid_stat": 2, "duration_missing": 1}
+
+
+def test_redaction_tokens_stable_across_hash_seeds():
+    code = (
+        "from bili_radar.evidence import reset_known_names, register_known_names, redact_text;"
+        "reset_known_names(); register_known_names(['阿甲','阿乙','阿丙']);"
+        "print(redact_text('阿甲 阿乙 阿丙')[0])"
+    )
+    outputs = []
+    for seed in ("4", "8", "12"):
+        env = dict(os.environ, PYTHONHASHSEED=seed, PYTHONIOENCODING="utf-8")
+        result = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True,
+                                text=True, encoding="utf-8", env=env)
+        assert result.returncode == 0, result.stderr
+        outputs.append(result.stdout.strip())
+    assert len(set(outputs)) == 1
+
+
+def test_taskbook_parser_keeps_pipe_in_title():
+    from bili_radar.analyze import job_sent_items
+
+    sent = job_sent_items("- [E0] source=title | 视频样本 C8430\n")
+    assert sent["E0"]["text"] == "视频样本 C8430"
+
+
+def test_transcript_reason_is_specific():
+    from bili_radar.asr import transcript_reason
+
+    assert transcript_reason({}) == "not_collected"
+    assert transcript_reason({"source": "asr", "status": "ok",
+                              "segments": [{"page": 1, "start": 0, "end": 1,
+                                            "text": "字" * 179}],
+                              "pages": [{"page": 1, "source": "asr", "duration_s": 60}]}) == "below_a8_chars"
+    assert transcript_reason({"source": "none", "status": "metadata_only",
+                              "reason": "download_failed"}) == "download_failed"
 
 
 def test_short_name_identity_context_is_redacted():

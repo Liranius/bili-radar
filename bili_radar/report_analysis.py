@@ -14,8 +14,9 @@ from typing import Any
 
 from . import schema as schema_lib
 from .analyze import load_schema
-from .asr import MIN_CHARS, MIN_COVERAGE, effective_metrics, transcript_state
-from .evidence import redact_text, register_known_names, reset_known_names
+from .asr import (MIN_CHARS, MIN_COVERAGE, effective_metrics, transcript_reason,
+                  transcript_state)
+from .evidence import known_mapping, redact_text, register_known_names, restore_known_names
 from .fetch import top_tokens
 from .run import Run
 
@@ -299,6 +300,10 @@ def lint_analysis_narratives(analyses: list[dict]) -> list[dict]:
     return issues
 
 
+def _md_cell(value: Any) -> str:
+    return str(value if value is not None else "").replace("|", "\\|").replace("\n", " ")
+
+
 def _num(value: Any) -> str:
     try:
         return f"{int(value):,}"
@@ -415,8 +420,9 @@ def _sanitize_export(analysis: dict, items: dict[str, dict]) -> dict:
 def _load(run: Run) -> dict:
     payload = run.read_json("videos.json", {}) or {}
     videos = [video for video in payload.get("videos") or [] if video.get("bvid")]
-    reset_known_names()
-    register_known_names([str(video.get("author") or "") for video in videos])
+    restore_known_names(run)
+    if not known_mapping()["names"] and not known_mapping()["short_names"]:
+        register_known_names([str(video.get("author") or "") for video in videos])
     by_bvid = {str(video["bvid"]): video for video in videos}
     analyses = []
     for path in sorted((run.path / "analysis").glob("*.json")):
@@ -609,6 +615,8 @@ def build_stats(run: Run) -> dict:
                                                  min_coverage=min_coverage),
             "transcript_chars": metrics["chars"],
             "transcript_coverage": metrics["coverage"],
+            "transcript_reason": transcript_reason(transcript, min_chars=min_chars,
+                                                   min_coverage=min_coverage),
             "review_flags": list(analysis.get("review_flags") or []),
             **{key: (analysis.get("scores") or {}).get(key) for key in SCORE_KEYS},
         })
@@ -690,10 +698,12 @@ def build_stats(run: Run) -> dict:
         # 条数、字数、覆盖率统一取自同一次“按有效文段”的复算
         metrics = effective_metrics(transcript)
         t_state = transcript_state(transcript, min_chars=min_chars, min_coverage=min_coverage)
+        t_reason = transcript_reason(transcript, min_chars=min_chars,
+                                     min_coverage=min_coverage)
         a8 += 1 if t_state == "ok" else 0
         transcript_chars += metrics["chars"]
         if t_state != "ok":
-            transcript_reasons[str(transcript.get("reason") or t_state)] += 1
+            transcript_reasons[t_reason] += 1
         pagination = enrich.get("comment_pagination") or {}
         audit_rows.append({
             "bvid": bvid,
@@ -712,6 +722,7 @@ def build_stats(run: Run) -> dict:
             "danmaku_status": source_status.get("danmaku") or missing_status,
             "transcript_source": transcript.get("source", "未采集"),
             "transcript_state": t_state,
+            "transcript_reason": t_reason,
             "transcript_chars": metrics["chars"],
             "transcript_coverage": metrics["coverage"],
             "review_flags": ";".join((analysis or {}).get("review_flags") or []) if analysis else "",
@@ -853,7 +864,7 @@ def render_markdown(stats: dict) -> str:
         lines.append(
             f"| {row['rank']} | {_num(row['play'])} | {row['like_rate']:.2%} | {row['claims']} | "
             f"{row['title_claims']}/{row['non_title_claims']} | {row['evidence_level']} | "
-            f"{transcript_text} | {row['title']} |"
+            f"{transcript_text} | {_md_cell(row['title'])} |"
         )
     lines.append("")
 
@@ -911,8 +922,10 @@ def render_markdown(stats: dict) -> str:
     lines.append("| BV | E-ID | 结论类型 | 证据来源 | 时间锚点 | 引文 | 匹配 |")
     lines.append("| --- | --- | --- | --- | --- | --- | --- |")
     for item in stats["appendix"]:
-        lines.append(f"| {item['bvid']} | {item['evidence_id']} | {item['claim_type']} | {item['evidence_source']} | "
-                     f"{item['time'] or '—'} | {item['quote']} | {item['match']} |")
+        lines.append(f"| {_md_cell(item['bvid'])} | {_md_cell(item['evidence_id'])} | "
+                     f"{_md_cell(item['claim_type'])} | {_md_cell(item['evidence_source'])} | "
+                     f"{_md_cell(item['time'] or '—')} | {_md_cell(item['quote'])} | "
+                     f"{_md_cell(item['match'])} |")
     lines.append("")
 
     lines.append("## 6. 数据质量")
@@ -999,8 +1012,8 @@ def write_outputs(run: Run, *, formats: set[str] | None = None) -> dict:
         path = run.path / "summary.csv"
         columns = ["rank", "bvid", "title", "pubdate", "duration_s", "play", "like",
                    "like_rate", "evidence_level", "claims", "title_claims", "non_title_claims",
-                   "transcript_source", "transcript_state", "transcript_chars",
-                   "transcript_coverage", "review_flags", *SCORE_KEYS]
+                   "transcript_source", "transcript_state", "transcript_reason",
+                   "transcript_chars", "transcript_coverage", "review_flags", *SCORE_KEYS]
         with path.open("w", encoding="utf-8-sig", newline="") as fh:
             writer = csv.DictWriter(fh, fieldnames=columns, extrasaction="ignore")
             writer.writeheader()
@@ -1014,9 +1027,9 @@ def write_outputs(run: Run, *, formats: set[str] | None = None) -> dict:
                          "comments", "comments_status", "comment_sub_status",
                          "comment_sub_reason", "comment_sub_pages", "comment_sub_failed",
                          "danmaku_total", "danmaku_status",
-                         "transcript_source", "transcript_state", "transcript_chars",
-                         "transcript_coverage", "review_flags", "analysis", "schema_valid",
-                         "a2_signal"]
+                         "transcript_source", "transcript_state", "transcript_reason",
+                         "transcript_chars", "transcript_coverage", "review_flags",
+                         "analysis", "schema_valid", "a2_signal"]
         with acceptance.open("w", encoding="utf-8-sig", newline="") as fh:
             writer = csv.DictWriter(fh, fieldnames=audit_columns, extrasaction="ignore")
             writer.writeheader()

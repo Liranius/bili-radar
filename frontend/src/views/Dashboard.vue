@@ -20,7 +20,11 @@ async function load() {
 }
 onMounted(load)
 
-function modeLabel(mode: string) { return mode === 'ranking' ? '全站排行榜' : '关键词' }
+function modeLabel(run: RunSummary) {
+  if (run.mode !== 'ranking') return '关键词'
+  const rid = Number((run.query as Record<string, unknown>).rid)
+  return rid === 0 ? '全站排行榜' : `分区排行榜 rid=${Number.isFinite(rid) ? rid : '—'}`
+}
 function coverageLabel(run: RunSummary) {
   const c = run.coverage as Record<string, any>
   if (c.value === 'empty') return '空快照'
@@ -88,7 +92,7 @@ function coverageLabel(run: RunSummary) {
           <article v-for="run in data.runs" :key="run.run_id" class="run-card">
             <div class="run-main">
               <div class="run-title-row">
-                <span class="badge">{{ modeLabel(run.mode) }}</span>
+                <span class="badge">{{ modeLabel(run) }}</span>
                 <code class="run-id">{{ run.run_id }}</code>
               </div>
               <h3>{{ run.mode === 'ranking' ? '排行榜快照研究' : String(run.query.keyword || '关键词研究') }}</h3>

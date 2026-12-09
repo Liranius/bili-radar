@@ -11,6 +11,7 @@ from ..asr import effective_metrics, transcript_state
 from ..limits import read_limit_snapshot
 from ..report_analysis import build_stats, load_run_readonly
 from ..run import Run
+from .safe import ensure_safe_run
 
 _READ_LOCK = threading.RLock()
 _SCHEMA = load_schema()
@@ -35,13 +36,15 @@ def _counts(stats: dict) -> dict:
     }
 
 
-def artifact_status(path: Path) -> tuple[bool, str]:
-    """检查 report/acceptance 是否仍属于当前有效分析批次。
+def artifact_status(path: Path, name: str = "report.md") -> tuple[bool, str]:
+    """报告/验收表独立校验；有绑定记录时严格按批次内容，旧记录才回退 mtime。"""
 
-    不只看 mtime：任务书为空、collect 未发生、collect 晚于产物、新任务书晚于产物，
-    都视为过期；没有 jobs 目录的旧运行保留 legacy 兼容。
-    """
+    ensure_safe_run(path)
+    from ..artifacts import validate_artifact
 
+    bound, reason = validate_artifact(path, name)
+    if bound is not None:
+        return bound, reason
     jobs_dir = path / "analysis" / "jobs"
     if not jobs_dir.exists():
         return True, "legacy"
@@ -57,20 +60,25 @@ def artifact_status(path: Path) -> tuple[bool, str]:
         return False, "empty_batch"
     updated = float(collect.get("updated_ts") or 0)
     latest_job = max(item.stat().st_mtime for item in jobs)
-    for name in ("report.md", "acceptance.csv"):
-        artifact = path / name
-        if not artifact.exists():
-            continue
-        if artifact.stat().st_mtime + 0.001 < max(updated, latest_job):
-            return False, f"{name}_older_than_batch"
+    artifact = path / name
+    if not artifact.is_file():
+        return False, "missing_artifact"
+    if artifact.stat().st_mtime + 0.001 < max(updated, latest_job):
+        return False, f"{name}_older_than_batch"
     return True, "current"
 
 
 def report_status(path: Path) -> tuple[bool, str]:
-    return artifact_status(path)
+    return artifact_status(path, "report.md")
+
+
+def acceptance_status(path: Path) -> tuple[bool, str]:
+    return artifact_status(path, "acceptance.csv")
+
 
 
 def run_summary(run_id: str, path: Path) -> dict:
+    ensure_safe_run(path)
     run = Run(path)
     with _READ_LOCK:
         stats = build_stats(run, persist_redactions=False)
@@ -96,8 +104,10 @@ def run_summary(run_id: str, path: Path) -> dict:
             workflow = "complete"
     elif counts["accepted"]:
         workflow = "complete"
-    report_valid, report_reason = artifact_status(path)
-    rid = int(query.get("rid") or 0) if mode == "ranking" else None
+    report_valid, report_reason = report_status(path)
+    acceptance_valid, acceptance_reason = acceptance_status(path)
+    raw_rid = query.get("rid")
+    rid = int(raw_rid) if (mode == "ranking" and raw_rid not in (None, "")) else None
     a8l_applicable = mode == "ranking" and rid == 0
     return {
         "run_id": run_id,
@@ -122,11 +132,14 @@ def run_summary(run_id: str, path: Path) -> dict:
         "has_report": (path / "report.md").exists(),
         "report_valid": report_valid,
         "report_reason": report_reason,
+        "acceptance_valid": acceptance_valid,
+        "acceptance_reason": acceptance_reason,
         "stages": (Run(path).read_json("manifest.json", {}) or {}).get("stages") or {},
     }
 
 
 def video_rows(run_id: str, path: Path) -> list[dict]:
+    ensure_safe_run(path)
     run = Run(path)
     with _READ_LOCK:
         loaded = load_run_readonly(run)
@@ -173,6 +186,7 @@ def video_rows(run_id: str, path: Path) -> list[dict]:
 
 
 def video_detail(run_id: str, path: Path, bvid: str) -> dict | None:
+    ensure_safe_run(path)
     run = Run(path)
     with _READ_LOCK:
         loaded = load_run_readonly(run)
@@ -216,27 +230,6 @@ def video_detail(run_id: str, path: Path, bvid: str) -> dict | None:
         "review": {"language": None, "quality": None, "status": "not_integrated"},
         "degraded": degraded,
     }
-
-
-def report_text(run_id: str, path: Path) -> str | None:
-    report = path / "report.md"
-    if not report.exists():
-        return None
-    return report.read_text(encoding="utf-8")
-
-
-def report_is_stale(path: Path) -> bool:
-    """任务书比报告新时，旧报告不能当作当前批次结果展示。"""
-
-    report = path / "report.md"
-    jobs_dir = path / "analysis" / "jobs"
-    if not report.exists() or not jobs_dir.exists():
-        return False
-    jobs = list(jobs_dir.glob("*.final.md"))
-    if not jobs:
-        return False
-    newest_job = max(item.stat().st_mtime for item in jobs)
-    return newest_job > report.stat().st_mtime + 0.001
 
 
 def budget_summary(state_dir: Path, daily_limit: int = 300) -> dict:

@@ -9,6 +9,11 @@ const markdown = ref('')
 const loading = ref(true)
 const error = ref('')
 const runId = computed(() => String(route.params.runId))
+const reportTitle = computed(() => {
+  if (run.value?.mode !== 'ranking') return '关键词研究报告'
+  const rid = Number((run.value?.query as Record<string, unknown>)?.rid)
+  return rid === 0 ? '全站排行榜研究报告' : `分区排行榜研究报告 rid=${Number.isFinite(rid) ? rid : '—'}`
+})
 
 let requestSeq = 0
 async function load() {
@@ -86,7 +91,7 @@ const blocks = computed<Block[]>(() => {
       <header class="page-head">
         <div>
           <p class="eyebrow">生成报告</p>
-          <h1>{{ run?.mode === 'ranking' ? '全站排行榜研究报告' : '关键词研究报告' }}</h1>
+          <h1>{{ reportTitle }}</h1>
           <p class="muted mono">{{ runId }}</p>
         </div>
         <RouterLink class="btn ghost" :to="`/runs/${runId}`">返回运行</RouterLink>
@@ -94,7 +99,7 @@ const blocks = computed<Block[]>(() => {
       <section class="metric-row" v-if="run">
         <div class="metric"><span>A1</span><strong>{{ run.metrics.a1 }}/{{ run.metrics.videos }}</strong></div>
         <div class="metric"><span>A2</span><strong>{{ run.metrics.a2 }}/{{ run.metrics.videos }}</strong></div>
-        <div class="metric"><span>A3</span><strong>{{ run.metrics.a3 }}/{{ run.metrics.a3_total }}</strong></div>
+        <div class="metric"><span>A3</span><strong>{{ run.metrics.a3 }}/{{ run.metrics.a3_total }}</strong><small v-if="run.metrics.a3_total === 0">暂无可判定结果</small></div>
         <div class="metric"><span>A4</span><strong>{{ run.metrics.a4 }}/{{ run.metrics.videos }}</strong></div>
         <div class="metric"><span>A8</span><strong>{{ run.metrics.a8 }}/{{ run.metrics.videos }}</strong></div>
         <div class="metric hint"><span>A8-L</span><strong>{{ run ? a8lLabel(run) : "—" }}</strong></div>

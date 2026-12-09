@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from . import schema as schema_lib
+from .artifacts import record_artifacts
 from .analyze import load_schema
 from .asr import (MIN_CHARS, MIN_COVERAGE, effective_metrics, transcript_reason,
                   transcript_state)
@@ -1001,6 +1002,7 @@ def write_outputs(run: Run, *, formats: set[str] | None = None) -> dict:
     outputs = {}
     if "md" in formats:
         run.write_text("report.md", render_markdown(stats))
+        record_artifacts(run, ["report.md"])
         outputs["md"] = str(run.path / "report.md")
     if "jsonl" in formats:
         lines = []
@@ -1041,5 +1043,6 @@ def write_outputs(run: Run, *, formats: set[str] | None = None) -> dict:
             writer.writeheader()
             for row in stats["audit"]:
                 writer.writerow(row)
+        record_artifacts(run, ["acceptance.csv"])
         outputs["acceptance"] = str(acceptance)
     return {"stats": stats, "outputs": outputs}

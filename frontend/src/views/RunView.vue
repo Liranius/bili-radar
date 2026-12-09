@@ -12,6 +12,10 @@ const filter = ref('all')
 const query = ref('')
 
 const runId = computed(() => String(route.params.runId))
+const rankingRid = computed(() => Number((run.value?.query as Record<string, unknown>)?.rid))
+const rankingScope = computed(() => run.value?.mode === 'ranking'
+  ? (rankingRid.value === 0 ? '全站排行榜' : `分区排行榜 rid=${Number.isFinite(rankingRid.value) ? rankingRid.value : '—'}`)
+  : '关键词研究')
 const filtered = computed(() => videos.value.filter((row) => {
   const okFilter = filter.value === 'all'
     || (filter.value === 'awaiting' && !row.analysis)
@@ -66,8 +70,8 @@ const coverageText = computed(() => {
     <template v-else-if="run">
       <header class="page-head">
         <div>
-          <p class="eyebrow">{{ run.mode === 'ranking' ? '全站排行榜快照' : '关键词研究' }}</p>
-          <h1>{{ run.mode === 'ranking' ? '排行榜研究' : String(run.query.keyword || '关键词研究') }}</h1>
+          <p class="eyebrow">{{ run.mode === 'ranking' ? rankingScope + ' 快照' : rankingScope }}</p>
+          <h1>{{ run.mode === 'ranking' ? rankingScope : String(run.query.keyword || '关键词研究') }}</h1>
           <p class="muted mono">{{ run.run_id }}</p>
         </div>
         <div class="actions">
@@ -87,7 +91,7 @@ const coverageText = computed(() => {
       <section class="metric-row">
         <div class="metric"><span>A1 元数据</span><strong>{{ run.metrics.a1 }}/{{ run.metrics.videos }}</strong></div>
         <div class="metric"><span>A2 信号</span><strong>{{ run.metrics.a2 }}/{{ run.metrics.videos }}</strong></div>
-        <div class="metric"><span>A3 结构</span><strong>{{ run.metrics.a3 }}/{{ run.metrics.a3_total }}</strong></div>
+        <div class="metric"><span>A3 结构</span><strong>{{ run.metrics.a3 }}/{{ run.metrics.a3_total }}</strong><small v-if="run.metrics.a3_total === 0">暂无可判定结果</small></div>
         <div class="metric"><span>A4 证据</span><strong>{{ run.metrics.a4 }}/{{ run.metrics.videos }}</strong></div>
         <div class="metric"><span>A8 文稿</span><strong>{{ run.metrics.a8 }}/{{ run.metrics.videos }}</strong></div>
         <div class="metric hint"><span>A8-L</span><strong>{{ run ? a8lLabel(run) : "—" }}</strong></div>

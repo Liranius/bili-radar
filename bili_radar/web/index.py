@@ -8,6 +8,8 @@ import sqlite3
 import time
 from pathlib import Path
 
+from .safe import UnsafeRunPath, ensure_safe_run
+
 RUN_ID_RE = re.compile(r"^[^/\\\x00]+$")
 
 
@@ -43,6 +45,10 @@ class RunIndex:
                 if not path.is_dir() or not RUN_ID_RE.match(path.name):
                     continue
                 if not (path / "videos.json").exists():
+                    continue
+                try:
+                    ensure_safe_run(path)
+                except UnsafeRunPath:
                     continue
                 summary = self._scan_summary(path)
                 if summary is None:

@@ -711,12 +711,19 @@ GUI 的 run summary、video list、video detail 全部复用 `report_analysis._l
 - 旧格式无批次时按报告逻辑回退。
 - 报告/验收表另用 `artifact_status()`：空任务书、未收集、collect 晚于产物、新任务书晚于产物均 409；只有当前批次可展示/导出。
 
+**P1-1b 产物绑定**
+
+- 新增 `bili_radar/artifacts.py`：CLI 生成 report/acceptance 时写 `analysis/artifact-validity.json`；
+- 每个产物独立记录 batch_id、accepted_bvids、分析文件指纹、产物 SHA-256；
+- GUI 优先按内容/批次校验，旧格式无绑定记录才回退 mtime；
+- report 与 acceptance 独立生成、独立判定。
+
 **P1-2b A3 与 schema**
 
 - A3 使用 `a3_valid / a3_total`（accepted），不是 videos 分母；
 - 视频列表三态：`not_analyzed / valid / invalid`，`schema_valid` 来自正式 schema 校验；
 - `VideoView`/`RunView`/`ReportView` watch 路由参数，清空旧对象并丢弃过期响应；
-- 封面/报告/验收表文件解析真实路径后必须位于 run 根目录内。
+- `web/safe.py` 在解析 `videos.json`、manifest、transcripts、evidence、analysis、enrich、拒收记录及封面/报告/验收表后确认仍在 run 根目录；junction/符号链接越界返回 403。
 
 **P2**
 

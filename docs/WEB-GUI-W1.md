@@ -103,13 +103,13 @@ W1 不包含音频播放、人工复核、A8-L 计算、新建任务或 Agent �
 | W1-A3 | AI编程：partial / limit_reached / platform_truncated，候选 18、入选 10 |
 | W1-A4 | M4 A1–A4=10/10、A8=4/10；AI编程 A2=9/10、A8=10/10 |
 | W1-A5 | API 浏览前后两份真实运行的文件哈希/修改时间一致；缺映射不生成 `redaction_map.json` |
-| W1-A6 | 部分收集/新批次/空批次隔离正确；报告与验收表同批次校验，过期返回 409；UI 显示“报告过期”并隐藏报告按钮 |
+| W1-A6 | 部分收集/新批次/空批次隔离；report/acceptance 独立绑定批次、接受集合、内容哈希；过期 409，UI 显示“报告过期” |
 | W1-A7 | 空运行、缺产物、旧 manifest 无批次均返回降级结果 |
 | W1-A8 | 两运行并发/交替读取返回各自 run_id；读锁隔离脱敏上下文 |
 | W1-A9 | 删除 `state/gui.sqlite` 后重建索引仍返回正确运行 |
-| W1-A10 | 未授权 401、Origin:null/非法端口 403、路径穿越与 Windows junction 越界 403、CSP 头 |
+| W1-A10 | 401/403/404；covers、transcripts、evidence、analysis 等目录 junction、单文件符号链接、路径穿越均拒绝；CSP/Origin 校验 |
 | W1-A11 | Playwright：首页→运行→视频→文稿→报告→刷新；视频/运行/报告切换、前进后退、快速切换均无旧数据 |
-| W1-A12 | 现有 + W1 测试全绿（249 passed），compileall、TypeScript 检查通过 |
+| W1-A12 | 现有 + W1 测试全绿（250 passed, 1 skipped），compileall、TypeScript 检查通过 |
 
 工作台归档截图仅保存在本机。
 

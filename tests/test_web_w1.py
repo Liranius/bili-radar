@@ -111,6 +111,8 @@ def test_auth_and_readonly_api():
         assert null_origin.status_code == 403
         bad_origin = client.get("/api/runs", headers={"origin": "http://127.0.0.1:9999"})
         assert bad_origin.status_code == 403
+        malformed_origin = client.get("/api/runs", headers={"origin": "http://127.0.0.1:bad"})
+        assert malformed_origin.status_code == 403
         assert client.get(f"/api/runs/{RUN_ID}").status_code == 200
         assert client.get(f"/api/runs/{RUN_ID}/videos").status_code == 200
         assert client.get(f"/api/runs/{RUN_ID}/videos/{BV1}").status_code == 200
@@ -321,6 +323,9 @@ def test_file_access_cannot_escape_run_via_junction():
     shutil.rmtree(outside, ignore_errors=True)
     try:
         run = _make_run(tmp)
+        (run / "covers" / f"{BV1}.jpg").write_bytes(b"inside-cover")
+        client = _client(tmp)
+        assert client.get(f"/api/runs/{RUN_ID}/covers/{BV1}").status_code == 200
         covers = run / "covers"
         shutil.rmtree(covers, ignore_errors=True)
         outside.mkdir(parents=True)
@@ -330,10 +335,27 @@ def test_file_access_cannot_escape_run_via_junction():
             capture_output=True, text=True,
         )
         if created.returncode != 0:
-            return
-        client = _client(tmp)
+            import pytest
+            pytest.skip("当前环境无法创建 Windows junction")
         response = client.get(f"/api/runs/{RUN_ID}/covers/{BV1}")
         assert response.status_code in (403, 404)
+        for directory in ("transcripts", "evidence", "analysis"):
+            target = run / directory
+            shutil.rmtree(target, ignore_errors=True)
+            external = outside / directory
+            external.mkdir(parents=True, exist_ok=True)
+            (external / "marker.json").write_text("outside", encoding="utf-8")
+            linked = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(target), str(external)],
+                capture_output=True, text=True,
+            )
+            if linked.returncode != 0:
+                import pytest
+                pytest.skip("当前环境无法创建 Windows junction")
+            assert client.get(f"/api/runs/{RUN_ID}").status_code == 403
+            assert client.get(f"/api/runs/{RUN_ID}/videos/{BV1}").status_code == 403
+            if target.exists():
+                target.rmdir()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
         shutil.rmtree(outside, ignore_errors=True)
@@ -386,5 +408,77 @@ def test_partition_ranking_a8l_not_applicable():
         data = client.get(f"/api/runs/{RUN_ID}").json()
         assert data["metrics"]["a8l"]["applicable"] is False
         assert data["metrics"]["a8l"]["status"] == "not_applicable"
+        payload["query"] = {"source": "ranking"}
+        (run / "videos.json").write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        data = client.get(f"/api/runs/{RUN_ID}").json()
+        assert data["metrics"]["a8l"]["applicable"] is False
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+def test_artifact_metadata_binds_content_not_mtime():
+    import os
+    import time
+    from bili_radar.report_analysis import write_outputs
+    from bili_radar.run import Run
+
+    tmp = ROOT / "data" / "_test_web_artifact_binding"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        run = _make_run(tmp)
+        write_outputs(Run(run), formats={"md"})
+        client = _client(tmp)
+        assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 200
+        assert client.get(f"/api/runs/{RUN_ID}/acceptance").status_code == 404
+
+        # 复制旧报告回来并把 mtime 调新，内容指纹仍不匹配
+        old = (run / "report.md").read_text(encoding="utf-8")
+        (run / "report.md").write_text("# 旧报告\n" + old, encoding="utf-8")
+        future = time.time() + 5
+        os.utime(run / "report.md", (future, future))
+        assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 409
+
+        # 恢复当前报告，再篡改 batch id / accepted 集合
+        write_outputs(Run(run), formats={"md"})
+        assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 200
+        manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
+        manifest["stages"]["analyze_collect"]["jobs_batch"] = "other-batch"
+        (run / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+        assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 409
+
+        manifest["stages"]["analyze_collect"]["jobs_batch"] = "batch-1"
+        manifest["stages"]["analyze_collect"]["accepted_bvids"] = [BV1, BV2]
+        (run / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+        assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 409
+
+        # 重新生成全部有效产物后恢复
+        manifest["stages"]["analyze_collect"]["accepted_bvids"] = [BV1]
+        (run / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+        write_outputs(Run(run), formats={"md", "csv"})
+        assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 200
+        assert client.get(f"/api/runs/{RUN_ID}/acceptance").status_code == 200
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+def test_file_symlink_cannot_escape_run():
+    import os
+    import pytest
+
+    tmp = ROOT / "data" / "_test_web_symlink"
+    outside = ROOT / "data" / "_test_web_symlink_outside.json"
+    shutil.rmtree(tmp, ignore_errors=True)
+    outside.unlink(missing_ok=True)
+    try:
+        run = _make_run(tmp)
+        outside.write_text("outside-secret", encoding="utf-8")
+        target = run / "transcripts" / f"{BV1}.json"
+        target.parent.mkdir(exist_ok=True)
+        try:
+            os.symlink(outside, target)
+        except OSError:
+            pytest.skip("当前环境无法创建符号链接")
+        client = _client(tmp)
+        assert client.get(f"/api/runs/{RUN_ID}/videos/{BV1}").status_code == 403
+        assert "outside-secret" not in client.get(f"/api/runs/{RUN_ID}/videos/{BV1}").text
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+        outside.unlink(missing_ok=True)

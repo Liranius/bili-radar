@@ -18,8 +18,9 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .index import RunIndex
-from .read import (artifact_status, budget_summary, report_text, run_summary,
-                   video_detail, video_rows)
+from .read import (acceptance_status, budget_summary, report_status,
+                   run_summary, video_detail, video_rows)
+from .safe import UnsafeRunPath
 
 ROOT = Path(__file__).resolve().parents[2]
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
@@ -51,6 +52,11 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
     app.state.runs_dir = runs_dir
     app.state.state_dir = state_dir
 
+    @app.exception_handler(UnsafeRunPath)
+    async def _unsafe_path(request: Request, exc: UnsafeRunPath):
+        return JSONResponse({"error": {"code": "unsafe_path", "message": str(exc)}},
+                            status_code=403)
+
     def check_host(request: Request) -> None:
         host = (request.headers.get("host") or "").split(":")[0].strip("[]").lower()
         if not (test_mode and host == "testserver") and host not in LOOPBACK_HOSTS:
@@ -61,7 +67,10 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
             if origin == "null":
                 raise HTTPException(status_code=403, detail="Origin: null 被拒绝")
             parsed = urlparse(origin)
-            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            try:
+                port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            except ValueError:
+                raise HTTPException(status_code=403, detail="Origin 端口格式非法") from None
             allowed_ports = {request.url.port, 5173}
             if (parsed.scheme not in ("http", "https")
                     or not parsed.hostname
@@ -183,7 +192,9 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
     @app.get("/api/runs/{run_id}/report")
     def get_report(run_id: str) -> dict:
         path = resolve(run_id)
-        valid, reason = artifact_status(path)
+        if not (path / "report.md").is_file():
+            raise HTTPException(status_code=404, detail="报告尚未生成")
+        valid, reason = report_status(path)
         if not valid:
             raise HTTPException(status_code=409, detail=f"报告不属于当前有效批次（{reason}）")
         report = safe_file(path, "report.md")
@@ -192,7 +203,9 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
     @app.get("/api/runs/{run_id}/acceptance")
     def get_acceptance(run_id: str) -> dict:
         path = resolve(run_id)
-        valid, reason = artifact_status(path)
+        if not (path / "acceptance.csv").is_file():
+            raise HTTPException(status_code=404, detail="验收表尚未生成")
+        valid, reason = acceptance_status(path)
         if not valid:
             raise HTTPException(status_code=409, detail=f"验收表不属于当前有效批次（{reason}）")
         file = safe_file(path, "acceptance.csv")

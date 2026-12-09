@@ -1,0 +1,189 @@
+"""只读运行视图：所有 GUI 读取都经过这里，避免写运行目录。"""
+
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+
+from ..asr import effective_metrics, transcript_state
+from ..limits import read_limit_snapshot
+from ..report_analysis import build_stats, load_run_readonly
+from ..run import Run
+
+_READ_LOCK = threading.RLock()
+
+
+def _counts(stats: dict) -> dict:
+    counts = stats.get("counts") or {}
+    return {
+        "videos": counts.get("videos", 0),
+        "attempted": counts.get("attempted", 0),
+        "accepted": counts.get("accepted", 0),
+        "rejected": counts.get("rejected", 0),
+        "insufficient": counts.get("insufficient", 0),
+        "pending": counts.get("pending", 0),
+        "unattempted": counts.get("unattempted", 0),
+        "a1": counts.get("a1", 0),
+        "a2": counts.get("a2", 0),
+        "a3_valid": counts.get("a3_valid", 0),
+        "a3_total": counts.get("a3_total", 0),
+        "a4": counts.get("a4", 0),
+        "a8": counts.get("a8", 0),
+    }
+
+
+def run_summary(run_id: str, path: Path) -> dict:
+    run = Run(path)
+    with _READ_LOCK:
+        stats = build_stats(run, persist_redactions=False)
+    # build_stats 已经读出 videos.json；这里再用只读加载拿批次与快照元数据。
+    with _READ_LOCK:
+        loaded = load_run_readonly(run)
+    payload = loaded["payload"]
+    coverage = payload.get("coverage") or {}
+    query = payload.get("query") or {}
+    mode = "ranking" if query.get("source") == "ranking" else "keyword"
+    counts = _counts(stats)
+    jobs = loaded["jobs"]
+    analyses = loaded["analyses"]
+    accepted = {str(a.get("bvid")) for a in analyses}
+    current = {p.name[:-len(".final.md")] for p in jobs}
+    workflow = "draft"
+    if loaded["jobs"]:
+        if not analyses:
+            workflow = "awaiting_agent" if len(accepted) < len(current) else "collected"
+        elif len(accepted) < len(current):
+            workflow = "partial"
+        else:
+            workflow = "complete"
+    elif counts["accepted"]:
+        workflow = "complete"
+    return {
+        "run_id": run_id,
+        "mode": mode,
+        "query": query,
+        "coverage": coverage,
+        "created_at": payload.get("created_at") or "",
+        "snapshot_at": coverage.get("snapshot_at") or query.get("snapshot_at") or "",
+        "workflow": workflow,
+        "counts": counts,
+        "metrics": {
+            "a1": counts["a1"], "a2": counts["a2"], "a3": counts["a3_valid"],
+            "a4": counts["a4"], "a8": counts["a8"], "videos": counts["videos"],
+            "a8l": {
+                "applicable": mode == "ranking",
+                "status": "not_integrated" if mode == "ranking" else "not_applicable",
+                "message": "W2 接入人工复核后计算" if mode == "ranking" else "非全站排行榜不适用",
+            },
+        },
+        "has_report": (path / "report.md").exists(),
+        "stages": (Run(path).read_json("manifest.json", {}) or {}).get("stages") or {},
+    }
+
+
+def video_rows(run_id: str, path: Path) -> list[dict]:
+    run = Run(path)
+    with _READ_LOCK:
+        loaded = load_run_readonly(run)
+    by_analysis = {str(a.get("bvid")): a for a in loaded["analyses"]}
+    rows = []
+    for video in loaded["videos"]:
+        bvid = str(video.get("bvid") or "")
+        analysis = by_analysis.get(bvid)
+        transcript = run.read_json(f"transcripts/{bvid}.json", {}) or {}
+        metrics = effective_metrics(transcript)
+        state = transcript_state(transcript)
+        title_claims = sum(1 for c in (analysis or {}).get("highlights") or []
+                           if c.get("claim_type") == "title_claim")
+        non_title = sum(1 for c in (analysis or {}).get("highlights") or []
+                        if c.get("claim_type") != "title_claim")
+        rows.append({
+            "bvid": bvid,
+            "rank": video.get("rank"),
+            "title": video.get("title") or "",
+            "author": video.get("author") or "",
+            "duration_s": video.get("duration_s") or 0,
+            "play": video.get("play") or 0,
+            "like": video.get("like") or 0,
+            "partition": video.get("partition") or "",
+            "cover_url": f"/api/runs/{run_id}/covers/{bvid}" if (path / "covers" / f"{bvid}.jpg").exists() else "",
+            "transcript_state": state,
+            "transcript_chars": metrics["chars"],
+            "transcript_coverage": metrics["coverage"],
+            "analysis": analysis is not None,
+            "schema_valid": analysis is not None,
+            "evidence_level": (analysis or {}).get("evidence_level", ""),
+            "title_claims": title_claims,
+            "non_title_claims": non_title,
+            "review_status": "not_integrated",
+            "degraded": [] if analysis else ["analysis"],
+        })
+    return rows
+
+
+def video_detail(run_id: str, path: Path, bvid: str) -> dict | None:
+    run = Run(path)
+    with _READ_LOCK:
+        loaded = load_run_readonly(run)
+    video = loaded["by_bvid"].get(bvid)
+    if video is None:
+        return None
+    analysis = next((a for a in loaded["analyses"] if str(a.get("bvid")) == bvid), None)
+    transcript = run.read_json(f"transcripts/{bvid}.json", {}) or {}
+    evidence = loaded["evidence"].get(bvid) or {}
+    metrics = effective_metrics(transcript)
+    degraded = []
+    if analysis is None:
+        degraded.append("analysis")
+    if not transcript:
+        degraded.append("transcript")
+    if not (path / "audio" / f"{bvid}-p1.m4a").exists():
+        degraded.append("audio")
+    if not (path / "covers" / f"{bvid}.jpg").exists():
+        degraded.append("cover")
+    return {
+        "video": {
+            "bvid": bvid, "rank": video.get("rank"), "title": video.get("title") or "",
+            "author": video.get("author") or "", "duration_s": video.get("duration_s") or 0,
+            "play": video.get("play") or 0, "like": video.get("like") or 0,
+            "pubdate": video.get("pubdate_iso") or "", "url": video.get("url") or "",
+            "partition": video.get("partition") or "",
+            "cover_url": f"/api/runs/{run_id}/covers/{bvid}" if (path / "covers" / f"{bvid}.jpg").exists() else "",
+        },
+        "transcript": {
+            "state": transcript_state(transcript),
+            "chars": metrics["chars"],
+            "coverage": metrics["coverage"],
+            "pages": transcript.get("pages") or [],
+            "segments": transcript.get("segments") or [],
+        },
+        "analysis": analysis,
+        "evidence": evidence.get("items") or [],
+        "review": {"language": None, "quality": None, "status": "not_integrated"},
+        "degraded": degraded,
+    }
+
+
+def report_text(run_id: str, path: Path) -> str | None:
+    report = path / "report.md"
+    if not report.exists():
+        return None
+    return report.read_text(encoding="utf-8")
+
+
+def report_is_stale(path: Path) -> bool:
+    """任务书比报告新时，旧报告不能当作当前批次结果展示。"""
+
+    report = path / "report.md"
+    jobs_dir = path / "analysis" / "jobs"
+    if not report.exists() or not jobs_dir.exists():
+        return False
+    jobs = list(jobs_dir.glob("*.final.md"))
+    if not jobs:
+        return False
+    newest_job = max(item.stat().st_mtime for item in jobs)
+    return newest_job > report.stat().st_mtime + 0.001
+
+
+def budget_summary(state_dir: Path, daily_limit: int = 300) -> dict:
+    return read_limit_snapshot(state_dir / "limits.json", daily_limit=daily_limit)

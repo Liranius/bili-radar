@@ -36,6 +36,28 @@ def _today() -> str:
     return datetime.now(CN_TZ).strftime("%Y-%m-%d")
 
 
+def read_limit_snapshot(path: str | Path, daily_limit: int = 300, *, today=None) -> dict:
+    """只读预算快照：不创建/重置/写入 state 文件，供 Web 浏览使用。"""
+
+    current = str(today) if today is not None else _today()
+    record: dict = {}
+    file = Path(path)
+    try:
+        record = json.loads(file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        record = {}
+    used = int(record.get("used") or 0) if record.get("date") == current else 0
+    return {
+        "date": current,
+        "used": used,
+        "daily_limit": max(0, int(daily_limit)),
+        "remaining": max(0, int(daily_limit) - used),
+        "stopped": bool(record.get("stopped")) if record.get("date") == current else False,
+        "stop_reason": record.get("stop_reason") if record.get("date") == current else None,
+        "stopped_at": record.get("stopped_at") if record.get("date") == current else None,
+    }
+
+
 class LimitStore:
     def __init__(self, path: str | Path, daily_limit: int = 300, *, today=None) -> None:
         self.path = Path(path)

@@ -125,6 +125,16 @@ def build_parser() -> argparse.ArgumentParser:
     report.add_argument("--format", default="md,csv,jsonl", help="输出格式，逗号分隔（默认 md,csv,jsonl）")
     report.add_argument("--quiet", action="store_true", help="不输出进度")
 
+    web = sub.add_parser("web", help="启动本地 Web GUI（只读 W1）")
+    web.add_argument("--host", default="127.0.0.1", help="监听地址（仅本机）")
+    web.add_argument("--port", type=int, default=8765, help="端口（默认 8765）")
+    web.add_argument("--runs-dir", default="data/runs", help="运行目录根")
+    web.add_argument("--state-dir", default="state", help="限额/索引目录")
+    web.add_argument("--static-dir", default=None, help="前端 dist 目录")
+    web.add_argument("--token", default=None, help="测试用固定令牌")
+    web.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
+    web.add_argument("--quiet", action="store_true", help="不输出启动提示")
+
     return parser
 
 
@@ -590,6 +600,35 @@ def _run_transcribe(args: argparse.Namespace) -> int:
         client.close()
 
 
+def _run_web(args: argparse.Namespace) -> int:
+    if args.host not in ("127.0.0.1", "localhost", "::1"):
+        print("只允许监听 127.0.0.1/localhost/::1；如需远程访问请另行评估安全边界", file=sys.stderr)
+        return 2
+    try:
+        import uvicorn
+        from .web.app import create_app
+    except ImportError as exc:  # pragma: no cover - 依赖缺失路径
+        print(f"未安装 Web 依赖：{exc}。请执行 pip install -e '.[web]'", file=sys.stderr)
+        return 2
+    static_dir = Path(args.static_dir) if args.static_dir else Path(__file__).resolve().parents[0] / "web" / "static"
+    if not static_dir.exists():
+        print(f"前端构建不存在：{static_dir}\n请先执行：cd frontend && npm install && npm run build", file=sys.stderr)
+        return 2
+    app = create_app(runs_dir=Path(args.runs_dir), state_dir=Path(args.state_dir),
+                     static_dir=static_dir, token=args.token)
+    token = app.state.token
+    url = f"http://{args.host}:{args.port}/?token={token}"
+    if not args.quiet:
+        print(f"bili-radar Web GUI: {url}")
+        print("只读 W1：仅浏览历史运行，不会写入运行目录")
+    if not args.no_browser:
+        import threading
+        import webbrowser
+        threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+    return 0
+
+
 def _run_report(args: argparse.Namespace) -> int:
     run = Run.resolve(args.run_dir, args.runs_dir)
     if not _ensure_valid_run(run, require_videos=False):
@@ -621,6 +660,8 @@ def _run_report(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "web":
+        return _run_web(args)
     if args.command == "phase0":
         return _run_phase0(args)
     if args.command == "discover":

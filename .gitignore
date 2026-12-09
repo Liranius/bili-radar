@@ -13,6 +13,12 @@ pytest-cache-files-*/
 build/
 dist/
 
+# Web
+node_modules/
+frontend/node_modules/
+frontend/.npm-cache/
+.pnpm-store/
+
 # Keep raw transcripts and private workbench captures local.
 /docs/*对话记录*.md
 /docs/screenshots/w1/

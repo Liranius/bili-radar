@@ -1,0 +1,76 @@
+export type RunSummary = {
+  run_id: string
+  mode: 'ranking' | 'keyword'
+  workflow: string
+  query: Record<string, unknown>
+  coverage: Record<string, unknown>
+  counts: Record<string, number>
+  metrics: {
+    a1: number; a2: number; a3: number; a4: number; a8: number
+    videos: number
+    a8l: { applicable: boolean; status: string; message: string }
+  }
+  has_report: boolean
+  stages: Record<string, { status?: string }>
+  snapshot_at: string
+  created_at: string
+}
+
+export type VideoRow = {
+  bvid: string
+  rank: number
+  title: string
+  author: string
+  duration_s: number
+  play: number
+  like: number
+  cover_url: string
+  transcript_state: string
+  transcript_chars: number
+  transcript_coverage: number
+  analysis: boolean
+  schema_valid: boolean
+  evidence_level: string
+  title_claims: number
+  non_title_claims: number
+  review_status: string
+  degraded: string[]
+}
+
+export const tokenState = { token: '' }
+
+export async function api<T>(path: string): Promise<T> {
+  const response = await fetch(path, {
+    credentials: 'include',
+    headers: tokenState.token ? { 'X-Bili-Radar-Token': tokenState.token } : {},
+  })
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    const message = data?.error?.message || data?.detail || `请求失败（${response.status}）`
+    throw new Error(String(message))
+  }
+  return data as T
+}
+
+export async function initSession(): Promise<void> {
+  const params = new URLSearchParams(location.search)
+  const token = params.get('token') || ''
+  tokenState.token = token
+  const query = token ? `?token=${encodeURIComponent(token)}` : ''
+  await api(`/api/session${query}`)
+  if (token) {
+    params.delete('token')
+    const search = params.toString()
+    history.replaceState({}, '', `${location.pathname}${search ? `?${search}` : ''}${location.hash}`)
+  }
+}
+
+export function fmtNumber(value: number | null | undefined): string {
+  if (value === null || value === undefined) return '—'
+  return new Intl.NumberFormat('zh-CN').format(value)
+}
+
+export function fmtDuration(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds || 0))
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+}

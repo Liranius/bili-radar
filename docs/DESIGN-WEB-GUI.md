@@ -1,6 +1,6 @@
 # 设计：本地 Web GUI 与研究工作流（Phase 3 / W0）
 
-- 状态：**设计稿，待复审；本轮不进入功能开发**
+- 状态：**W0 设计已批准；W1 只读工作台实现完成，待复审；W2–W4 未开始**
 - 日期：2026-12-09
 - 范围：Phase 3 首版 W1–W4 的设计基线
 - 基线：M1–M4 已签收，现有 236 项测试通过
@@ -674,7 +674,72 @@ W2 验收必须用 M4 冻结运行 + 归档 review 导入，复现：
 8. **原型形式**：本轮采用可评审线框图（`docs/prototypes/WEB-GUI-WIREFRAMES.md`），W1 再做真实页面。  
    - 取舍：设计评审快；交互细节在 W1 视觉验收。
 
-## 16. 参考
+## 16. W1 实施与验收（本轮）
+
+W1 只读工作台已实现，范围严格限制为历史运行浏览，不创建新任务、不写运行目录、不接入 A8-L 复核写回。
+
+### 16.1 已实现
+
+- `bili_radar/web/index.py`：运行扫描、SQLite 索引、可重建；
+- `bili_radar/web/read.py`：只读 run/video/report 视图、预算只读快照、跨运行读锁；
+- `bili_radar/web/app.py`：FastAPI、本地 token、Host/Origin、API、静态资源；
+- `bili_radar/web/static/`：Vue 构建产物（无需 Node 即可启动）；
+- `frontend/`：Vue 3 + TypeScript + Vite 源与 Playwright 浏览器冒烟脚本；
+- `bili-radar web`：本地启动入口；
+- `report_analysis.load_run_readonly()` / `restore_known_names(persist=False)`：只读统计不写回；
+- `limits.read_limit_snapshot()`：预算只读，不重置日期、不创建文件。
+
+### 16.2 P1 修复契约
+
+**P1-1 只读与隔离**
+
+- 统计统一走 `load_run_readonly()`，`restore_known_names(persist=False)`，缺映射仅内存恢复；
+- `build_stats(persist_redactions=False)` 不写 `evidence/redaction_map.json`；
+- `read_limit_snapshot()` 只读 `state/limits.json`，跨日不重置；
+- Web 读取使用进程内 `_READ_LOCK` 串行化全局脱敏上下文；每次读取前按 run 恢复映射，不把上一运行映射带入下一运行；
+- 允许写入仅限 `state/gui.sqlite`、`state/web-token`；不写 `data/runs`。
+
+**P1-2 有效分析批次**
+
+GUI 的 run summary、video list、video detail 全部复用 `report_analysis._load()` 的批次规则：
+
+- 当前任务书 BV 集合；
+- `analyze_collect.accepted_bvids`；
+- `jobs_batch`/执行历史；
+- 新任务书未收集时旧分析清零；
+- 部分收集显示 accepted/待处理；
+- 旧格式无批次时按报告逻辑回退。
+
+### 16.3 W1 验收映射
+
+| 编号 | 实现/证据 |
+|---|---|
+| W1-A1 | `pip install -e '\.[web]'` 后 `bili-radar web`；未安装 web extra 时 CLI 原命令不受影响 |
+| W1-A2 | M4 API 返回 100/93/10，rank 1–10 保持 |
+| W1-A3 | AI编程：partial、候选 18、入选 10、平台截断 |
+| W1-A4 | M4 A1–A4 10/10、A8 4/10；AI编程 A2 9/10、A8 10/10 |
+| W1-A5 | 源运行文件哈希/修改时间前后一致；缺映射不写回 |
+| W1-A6 | 批次隔离测试：2 条分析只接受 1 条时 accepted=1、pending=1；新批次旧分析不显示 |
+| W1-A7 | 旧运行/空运行/缺产物降级（`test_empty_run_degrades` 等） |
+| W1-A8 | 两个运行交替/并发读取，返回各自 run_id；读锁串行化脱敏上下文 |
+| W1-A9 | 删除 `state/gui.sqlite` 后重建索引读数正确 |
+| W1-A10 | 未授权 401、非法 run_id 404、Host/Origin 校验、路径白名单、Vue 默认转义 |
+| W1-A11 | Playwright 真实浏览器：首页→运行→视频→文稿→报告→刷新 |
+| W1-A12 | 236 原有测试 + W1 API/浏览器回归 |
+
+### 16.4 W1 已知边界
+
+- 音频播放、文稿点击定位、复核中心、A8-L 计算属于 W2，不在 W1；
+- A8-L 在 UI 明确显示“W2 接入”，不显示为 0 或未达标；
+- 新建研究、后台任务、Agent 交接、报告生成/导出属于 W3–W4；
+- W1 不写任何运行目录，不修改正式分析/报告/验收归档。
+
+### 16.5 启动与截图
+
+- 安装/启动见 [WEB-GUI-W1.md](WEB-GUI-W1.md)；
+工作台归档截图仅保存在本机。
+
+## 17. 参考
 
 - [WEB-GUI-WIREFRAMES.md](prototypes/WEB-GUI-WIREFRAMES.md)
 - [A8-L-DESIGN.md](A8-L-DESIGN.md)

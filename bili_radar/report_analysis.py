@@ -417,10 +417,10 @@ def _sanitize_export(analysis: dict, items: dict[str, dict]) -> dict:
     return display
 
 
-def _load(run: Run) -> dict:
+def _load(run: Run, *, persist_redactions: bool = True) -> dict:
     payload = run.read_json("videos.json", {}) or {}
     videos = [video for video in payload.get("videos") or [] if video.get("bvid")]
-    restore_known_names(run)
+    restore_known_names(run, persist=persist_redactions)
     if not known_mapping()["names"] and not known_mapping()["short_names"]:
         register_known_names([str(video.get("author") or "") for video in videos])
     by_bvid = {str(video["bvid"]): video for video in videos}
@@ -481,8 +481,14 @@ def _load(run: Run) -> dict:
     }
 
 
-def build_stats(run: Run) -> dict:
-    loaded = _load(run)
+def load_run_readonly(run: Run) -> dict:
+    """GUI 只读视图：沿用报告的有效批次判定，但不写脱敏/运行目录。"""
+
+    return _load(run, persist_redactions=False)
+
+
+def build_stats(run: Run, *, persist_redactions: bool = True) -> dict:
+    loaded = _load(run, persist_redactions=persist_redactions)
     videos = loaded["videos"]
     analyses = loaded["analyses"]
     by_bvid = loaded["by_bvid"]

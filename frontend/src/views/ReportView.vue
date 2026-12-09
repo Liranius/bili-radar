@@ -1,0 +1,115 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
+import { api, type RunSummary } from '../api'
+
+const route = useRoute()
+const run = ref<RunSummary | null>(null)
+const markdown = ref('')
+const loading = ref(true)
+const error = ref('')
+const runId = computed(() => String(route.params.runId))
+
+async function load() {
+  loading.value = true
+  error.value = ''
+  try {
+    const [r, report] = await Promise.all([
+      api<RunSummary>(`/api/runs/${runId.value}`),
+      api<{ markdown: string }>(`/api/runs/${runId.value}/report`),
+    ])
+    run.value = r
+    markdown.value = report.markdown
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    loading.value = false
+  }
+}
+onMounted(load)
+
+type Block =
+  | { kind: 'h1' | 'h2' | 'h3' | 'p' | 'li' | 'quote' | 'space'; text: string }
+  | { kind: 'table'; rows: string[][] }
+
+function clean(text: string): string {
+  return text.replace(/\*\*/g, '').replace(/`/g, '')
+}
+
+function cells(line: string): string[] {
+  return line.trim().replace(/^\|/, '').replace(/\|$/, '')
+    .replace(/\\\|/g, '\u0000').split('|')
+    .map((c) => clean(c.trim().replace(/\u0000/g, '|')))
+}
+
+const blocks = computed<Block[]>(() => {
+  const lines = markdown.value.split('\n')
+  const result: Block[] = []
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]
+    if (line.startsWith('|')) {
+      const rows: string[][] = []
+      while (i < lines.length && lines[i].startsWith('|')) {
+        const row = cells(lines[i])
+        if (!row.every((cell) => /^:?-{2,}:?$/.test(cell))) rows.push(row)
+        i += 1
+      }
+      i -= 1
+      result.push({ kind: 'table', rows })
+      continue
+    }
+    if (line.startsWith('#### ')) result.push({ kind: 'h3', text: clean(line.slice(5)) })
+    else if (line.startsWith('### ')) result.push({ kind: 'h3', text: clean(line.slice(4)) })
+    else if (line.startsWith('## ')) result.push({ kind: 'h2', text: clean(line.slice(3)) })
+    else if (line.startsWith('# ')) result.push({ kind: 'h1', text: clean(line.slice(2)) })
+    else if (line.startsWith('> ')) result.push({ kind: 'quote', text: clean(line.slice(2)) })
+    else if (line.startsWith('- ')) result.push({ kind: 'li', text: clean(line.slice(2)) })
+    else if (line.trim()) result.push({ kind: 'p', text: clean(line) })
+    else result.push({ kind: 'space', text: '' })
+  }
+  return result
+})
+</script>
+
+<template>
+  <div>
+    <div class="crumbs"><RouterLink to="/">研究任务</RouterLink> / <RouterLink :to="`/runs/${runId}`">运行</RouterLink> / <span>报告</span></div>
+    <div v-if="loading" class="state loading">正在读取报告…</div>
+    <div v-else-if="error" class="state error"><strong>无法读取报告</strong><p>{{ error }}</p><button class="btn" @click="load">重试</button></div>
+    <template v-else>
+      <header class="page-head">
+        <div>
+          <p class="eyebrow">生成报告</p>
+          <h1>{{ run?.mode === 'ranking' ? '全站排行榜研究报告' : '关键词研究报告' }}</h1>
+          <p class="muted mono">{{ runId }}</p>
+        </div>
+        <RouterLink class="btn ghost" :to="`/runs/${runId}`">返回运行</RouterLink>
+      </header>
+      <section class="metric-row" v-if="run">
+        <div class="metric"><span>A1</span><strong>{{ run.metrics.a1 }}/{{ run.metrics.videos }}</strong></div>
+        <div class="metric"><span>A2</span><strong>{{ run.metrics.a2 }}/{{ run.metrics.videos }}</strong></div>
+        <div class="metric"><span>A3</span><strong>{{ run.metrics.a3 }}/{{ run.metrics.videos }}</strong></div>
+        <div class="metric"><span>A4</span><strong>{{ run.metrics.a4 }}/{{ run.metrics.videos }}</strong></div>
+        <div class="metric"><span>A8</span><strong>{{ run.metrics.a8 }}/{{ run.metrics.videos }}</strong></div>
+        <div class="metric hint"><span>A8-L</span><strong>W2 接入</strong></div>
+      </section>
+      <article class="report-panel">
+        <template v-for="(block, i) in blocks" :key="i">
+          <h1 v-if="block.kind === 'h1'">{{ block.text }}</h1>
+          <h2 v-else-if="block.kind === 'h2'">{{ block.text }}</h2>
+          <h3 v-else-if="block.kind === 'h3'">{{ block.text }}</h3>
+          <blockquote v-else-if="block.kind === 'quote'">{{ block.text }}</blockquote>
+          <li v-else-if="block.kind === 'li'">{{ block.text }}</li>
+          <div v-else-if="block.kind === 'table'" class="report-table-wrap">
+            <table>
+              <thead v-if="block.rows.length"><tr><th v-for="(cell, ci) in block.rows[0]" :key="ci">{{ cell }}</th></tr></thead>
+              <tbody><tr v-for="(row, ri) in block.rows.slice(1)" :key="ri"><td v-for="(cell, ci) in row" :key="ci">{{ cell }}</td></tr></tbody>
+            </table>
+          </div>
+          <p v-else-if="block.kind === 'p'">{{ block.text }}</p>
+          <div v-else class="report-gap"></div>
+        </template>
+      </article>
+    </template>
+  </div>
+</template>

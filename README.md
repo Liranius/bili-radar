@@ -4,6 +4,17 @@ B站热门视频爆点分析工具。Phase 0/1/2 已签收（发现 → 采集 �
 
 设计文档见 [docs/DESIGN-v0.md](docs/DESIGN-v0.md)，验收用例见 [docs/ACCEPTANCE-v0.md](docs/ACCEPTANCE-v0.md)，阶段记录见 `docs/PHASE*-ACCEPTANCE.md`。
 
+
+
+## Web GUI（W1 只读工作台）
+
+```bash
+python -m pip install -e '.[web]'
+bili-radar web
+```
+
+W1 只读浏览历史运行、视频、文稿证据和报告，不会写入运行目录；A8-L 为 W2 接入。安装、页面和前端开发见 [docs/WEB-GUI-W1.md](docs/WEB-GUI-W1.md)。
+
 ## 快速开始
 
 ```bash

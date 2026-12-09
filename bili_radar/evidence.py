@@ -108,14 +108,18 @@ def known_mapping() -> dict:
             "short_names": dict(sorted(_SHORT_TOKENS.items()))}
 
 
-def restore_known_names(run: Run) -> None:
-    """恢复本次运行已保存的脱敏编号；旧运行从证据映射回推。"""
+def restore_known_names(run: Run, *, persist: bool = True) -> None:
+    """恢复本次运行已保存的脱敏编号；旧运行从证据映射回推。
+
+    persist=False 用于 GUI/报告只读浏览：缺映射时仅内存恢复，不回写运行目录。
+    """
 
     mapping = run.read_json("evidence/redaction_map.json", {}) or {}
     if mapping:
         apply_known_mapping(mapping)
         _merge_authors(run)
-        run.write_json("evidence/redaction_map.json", known_mapping())
+        if persist:
+            run.write_json("evidence/redaction_map.json", known_mapping())
         return
     recovered: dict[str, str] = {}
     for path in sorted((run.path / "evidence").glob("*.json")):
@@ -135,11 +139,13 @@ def restore_known_names(run: Run) -> None:
                              "short_names": {name: token for name, token in recovered.items()
                                              if token.startswith("[UP短")}})
         _merge_authors(run)
-        run.write_json("evidence/redaction_map.json", known_mapping())
+        if persist:
+            run.write_json("evidence/redaction_map.json", known_mapping())
         return
     reset_known_names()
     _merge_authors(run)
-    run.write_json("evidence/redaction_map.json", known_mapping())
+    if persist:
+        run.write_json("evidence/redaction_map.json", known_mapping())
 
 
 def reset_known_names() -> None:

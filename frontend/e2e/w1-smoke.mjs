@@ -40,6 +40,39 @@ await page.getByRole('button', { name: /文稿/ }).click()
 await page.waitForSelector(`text=${privateRefs.thirdQuote}`)
 await page.screenshot({ path: path.join(shots, 'video-3.png'), fullPage: true })
 
+// SPA 内切换视频：必须更换标题，不能沿用上一条
+await page.evaluate(() => { location.hash = `#/runs/${privateRefs.m4}/videos/${privateRefs.m4Video1}` })
+await page.waitForSelector(`text=${privateRefs.firstTitlePrefix}`)
+const oldTitleCount = await page.locator(`text=${privateRefs.thirdTitle}`).count()
+if (oldTitleCount) throw new Error('stale video title remained after route switch')
+await page.screenshot({ path: path.join(shots, 'video-switch.png'), fullPage: true })
+
+// 快速连续切换：最终必须是 BM4 第 1 名，而不是中途的第 3 名
+await page.evaluate(() => { location.hash = `#/runs/${privateRefs.m4}/videos/${privateRefs.m4Video3}` })
+await page.evaluate(() => { location.hash = `#/runs/${privateRefs.m4}/videos/${privateRefs.m4Video1}` })
+await page.waitForSelector(`text=${privateRefs.firstTitlePrefix}`)
+await page.waitForTimeout(250)
+if (await page.locator(`text=${privateRefs.thirdTitle}`).count()) {
+  throw new Error('stale video after rapid route switches')
+}
+
+// 切换运行
+await page.evaluate(() => { location.hash = `#/runs/${privateRefs.ai}` })
+await page.waitForSelector('text=AI编程')
+await page.waitForSelector('text=视频列表')
+await page.screenshot({ path: path.join(shots, 'run-ai.png'), fullPage: true })
+
+// 切换报告：M4 与 AI编程
+await page.evaluate(() => { location.hash = `#/runs/${privateRefs.m4}/report` })
+await page.waitForSelector('text=全站排行榜研究报告')
+await page.evaluate(() => { location.hash = `#/runs/${privateRefs.ai}/report` })
+await page.waitForSelector('text=关键词研究报告')
+await page.waitForSelector(`text=${privateRefs.ai}`)
+
+// 浏览器后退
+await page.goBack({ waitUntil: 'networkidle' })
+await page.waitForSelector('text=全站排行榜研究报告')
+
 await open(`/runs/${privateRefs.m4}/report`, '全站排行榜研究报告')
 await page.waitForSelector('text=bili-radar 分析报告')
 await page.screenshot({ path: path.join(shots, 'report.png'), fullPage: true })

@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { api, type RunSummary } from '../api'
+import { a8lLabel, api, type RunSummary } from '../api'
 
 const route = useRoute()
 const run = ref<RunSummary | null>(null)
@@ -10,23 +10,29 @@ const loading = ref(true)
 const error = ref('')
 const runId = computed(() => String(route.params.runId))
 
+let requestSeq = 0
 async function load() {
+  const seq = ++requestSeq
+  const target = runId.value
   loading.value = true
   error.value = ''
+  run.value = null
+  markdown.value = ''
   try {
     const [r, report] = await Promise.all([
-      api<RunSummary>(`/api/runs/${runId.value}`),
-      api<{ markdown: string }>(`/api/runs/${runId.value}/report`),
+      api<RunSummary>(`/api/runs/${target}`),
+      api<{ markdown: string }>(`/api/runs/${target}/report`),
     ])
+    if (seq !== requestSeq) return
     run.value = r
     markdown.value = report.markdown
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
+    if (seq === requestSeq) error.value = e instanceof Error ? e.message : String(e)
   } finally {
-    loading.value = false
+    if (seq === requestSeq) loading.value = false
   }
 }
-onMounted(load)
+watch(() => route.params.runId, load, { immediate: true })
 
 type Block =
   | { kind: 'h1' | 'h2' | 'h3' | 'p' | 'li' | 'quote' | 'space'; text: string }
@@ -88,10 +94,10 @@ const blocks = computed<Block[]>(() => {
       <section class="metric-row" v-if="run">
         <div class="metric"><span>A1</span><strong>{{ run.metrics.a1 }}/{{ run.metrics.videos }}</strong></div>
         <div class="metric"><span>A2</span><strong>{{ run.metrics.a2 }}/{{ run.metrics.videos }}</strong></div>
-        <div class="metric"><span>A3</span><strong>{{ run.metrics.a3 }}/{{ run.metrics.videos }}</strong></div>
+        <div class="metric"><span>A3</span><strong>{{ run.metrics.a3 }}/{{ run.metrics.a3_total }}</strong></div>
         <div class="metric"><span>A4</span><strong>{{ run.metrics.a4 }}/{{ run.metrics.videos }}</strong></div>
         <div class="metric"><span>A8</span><strong>{{ run.metrics.a8 }}/{{ run.metrics.videos }}</strong></div>
-        <div class="metric hint"><span>A8-L</span><strong>W2 接入</strong></div>
+        <div class="metric hint"><span>A8-L</span><strong>{{ run ? a8lLabel(run) : "—" }}</strong></div>
       </section>
       <article class="report-panel">
         <template v-for="(block, i) in blocks" :key="i">

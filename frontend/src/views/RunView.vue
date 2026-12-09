@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { api, fmtDuration, fmtNumber, type RunSummary, type VideoRow } from '../api'
+import { a8lLabel, api, fmtDuration, fmtNumber, type RunSummary, type VideoRow } from '../api'
 
 const route = useRoute()
 const run = ref<RunSummary | null>(null)
@@ -21,23 +21,29 @@ const filtered = computed(() => videos.value.filter((row) => {
   return okFilter && (!q || row.title.toLowerCase().includes(q) || row.bvid.toLowerCase().includes(q))
 }))
 
+let requestSeq = 0
 async function load() {
+  const seq = ++requestSeq
+  const target = runId.value
   loading.value = true
   error.value = ''
+  run.value = null
+  videos.value = []
   try {
     const [r, v] = await Promise.all([
-      api<RunSummary>(`/api/runs/${runId.value}`),
-      api<{ videos: VideoRow[] }>(`/api/runs/${runId.value}/videos`),
+      api<RunSummary>(`/api/runs/${target}`),
+      api<{ videos: VideoRow[] }>(`/api/runs/${target}/videos`),
     ])
+    if (seq !== requestSeq) return
     run.value = r
     videos.value = v.videos
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
+    if (seq === requestSeq) error.value = e instanceof Error ? e.message : String(e)
   } finally {
-    loading.value = false
+    if (seq === requestSeq) loading.value = false
   }
 }
-onMounted(load)
+watch(() => route.params.runId, load, { immediate: true })
 
 function stageStatus(stage: unknown) {
   return (stage as Record<string, unknown> | null)?.status || '记录'
@@ -45,6 +51,9 @@ function stageStatus(stage: unknown) {
 
 const coverageText = computed(() => {
   const c = (run.value?.coverage || {}) as Record<string, any>
+  if (run.value?.mode === 'keyword') {
+    return `${c.value ?? '—'} / ${c.stop_reason ?? '—'} · 候选 ${c.candidate_count ?? '—'} · 入选 ${c.selected_count ?? run.value?.counts.videos ?? '—'}${c.platform_truncated ? ' · 平台截断' : ''}`
+  }
   return `${c.value ?? '—'} / ${c.stop_reason ?? '—'} · 返回 ${c.returned ?? '—'} · 候选 ${c.candidate_count ?? '—'} · 入选 ${c.selected_count ?? '—'}`
 })
 </script>
@@ -62,7 +71,8 @@ const coverageText = computed(() => {
           <p class="muted mono">{{ run.run_id }}</p>
         </div>
         <div class="actions">
-          <RouterLink v-if="run.has_report" class="btn" :to="`/runs/${runId}/report`">查看报告</RouterLink>
+          <RouterLink v-if="run.report_valid" class="btn" :to="`/runs/${runId}/report`">查看报告</RouterLink>
+          <span v-else-if="run.has_report" class="pill warn">报告过期，等待重新生成</span>
           <button class="btn ghost" @click="load">刷新</button>
         </div>
       </header>
@@ -77,10 +87,10 @@ const coverageText = computed(() => {
       <section class="metric-row">
         <div class="metric"><span>A1 元数据</span><strong>{{ run.metrics.a1 }}/{{ run.metrics.videos }}</strong></div>
         <div class="metric"><span>A2 信号</span><strong>{{ run.metrics.a2 }}/{{ run.metrics.videos }}</strong></div>
-        <div class="metric"><span>A3 结构</span><strong>{{ run.metrics.a3 }}/{{ run.metrics.videos }}</strong></div>
+        <div class="metric"><span>A3 结构</span><strong>{{ run.metrics.a3 }}/{{ run.metrics.a3_total }}</strong></div>
         <div class="metric"><span>A4 证据</span><strong>{{ run.metrics.a4 }}/{{ run.metrics.videos }}</strong></div>
         <div class="metric"><span>A8 文稿</span><strong>{{ run.metrics.a8 }}/{{ run.metrics.videos }}</strong></div>
-        <div class="metric hint"><span>A8-L</span><strong> W2 接入</strong></div>
+        <div class="metric hint"><span>A8-L</span><strong>{{ run ? a8lLabel(run) : "—" }}</strong></div>
       </section>
 
       <section class="section">
@@ -116,7 +126,11 @@ const coverageText = computed(() => {
                 <td>{{ fmtNumber(row.play) }}</td>
                 <td>{{ fmtDuration(row.duration_s) }}</td>
                 <td><span :class="['pill', row.transcript_state === 'ok' ? 'good' : 'warn']">{{ row.transcript_state === 'ok' ? row.transcript_chars + ' 字' : '未达标' }}</span></td>
-                <td><span :class="['pill', row.analysis ? 'good' : 'warn']">{{ row.analysis ? '已通过' : '待分析' }}</span></td>
+                <td>
+                  <span v-if="row.analysis_state === 'valid'" class="pill good">已通过</span>
+                  <span v-else-if="row.analysis_state === 'invalid'" class="pill bad">校验失败</span>
+                  <span v-else class="pill warn">待分析</span>
+                </td>
                 <td><span class="pill mutedpill">W2</span></td>
               </tr>
             </tbody>

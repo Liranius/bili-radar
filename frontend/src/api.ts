@@ -6,11 +6,13 @@ export type RunSummary = {
   coverage: Record<string, unknown>
   counts: Record<string, number>
   metrics: {
-    a1: number; a2: number; a3: number; a4: number; a8: number
+    a1: number; a2: number; a3: number; a3_total: number; a4: number; a8: number
     videos: number
     a8l: { applicable: boolean; status: string; message: string }
   }
   has_report: boolean
+  report_valid: boolean
+  report_reason: string
   stages: Record<string, { status?: string }>
   snapshot_at: string
   created_at: string
@@ -29,7 +31,8 @@ export type VideoRow = {
   transcript_chars: number
   transcript_coverage: number
   analysis: boolean
-  schema_valid: boolean
+  analysis_state: 'not_analyzed' | 'valid' | 'invalid'
+  schema_valid: boolean | null
   evidence_level: string
   title_claims: number
   non_title_claims: number
@@ -68,6 +71,13 @@ export async function initSession(): Promise<void> {
 export function fmtNumber(value: number | null | undefined): string {
   if (value === null || value === undefined) return '—'
   return new Intl.NumberFormat('zh-CN').format(value)
+}
+
+export function a8lLabel(run: RunSummary): string {
+  const value = run.metrics?.a8l
+  if (!value || value.status === 'not_applicable' || !value.applicable) return '不适用'
+  if (value.status === 'not_integrated') return 'W2 接入'
+  return value.status
 }
 
 export function fmtDuration(seconds: number): string {

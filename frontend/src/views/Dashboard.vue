@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { api, fmtNumber, type RunSummary } from '../api'
+import { a8lLabel, api, type RunSummary } from '../api'
 
 type Response = { runs: RunSummary[]; budget: { used: number; daily_limit: number; remaining: number; stopped: boolean; stop_reason: string | null } }
 const data = ref<Response | null>(null)
@@ -99,12 +99,13 @@ function coverageLabel(run: RunSummary) {
                 <span>A1 {{ run.metrics.a1 }}/{{ run.metrics.videos }}</span>
                 <span>A4 {{ run.metrics.a4 }}/{{ run.metrics.videos }}</span>
                 <span>A8 {{ run.metrics.a8 }}/{{ run.metrics.videos }}</span>
-                <span class="warn">A8-L 待 W2</span>
+                <span class="warn">A8-L {{ a8lLabel(run) }}</span>
               </div>
             </div>
             <div class="run-actions">
               <RouterLink class="btn" :to="`/runs/${run.run_id}`">打开</RouterLink>
-              <RouterLink v-if="run.has_report" class="btn ghost" :to="`/runs/${run.run_id}/report`">报告</RouterLink>
+              <RouterLink v-if="run.has_report && run.report_valid" class="btn ghost" :to="`/runs/${run.run_id}/report`">报告</RouterLink>
+              <span v-else-if="run.has_report" class="pill warn">报告过期</span>
             </div>
           </article>
         </div>

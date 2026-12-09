@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .index import RunIndex
-from .read import (budget_summary, report_is_stale, report_text, run_summary,
+from .read import (artifact_status, budget_summary, report_text, run_summary,
                    video_detail, video_rows)
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -53,15 +53,20 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
 
     def check_host(request: Request) -> None:
         host = (request.headers.get("host") or "").split(":")[0].strip("[]").lower()
-        if test_mode and host == "testserver":
-            return
-        if host not in LOOPBACK_HOSTS:
+        if not (test_mode and host == "testserver") and host not in LOOPBACK_HOSTS:
             raise HTTPException(status_code=403, detail="只允许本机访问")
         origin = request.headers.get("origin")
         if origin:
             from urllib.parse import urlparse
+            if origin == "null":
+                raise HTTPException(status_code=403, detail="Origin: null 被拒绝")
             parsed = urlparse(origin)
-            if parsed.hostname and parsed.hostname.lower() not in LOOPBACK_HOSTS:
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            allowed_ports = {request.url.port, 5173}
+            if (parsed.scheme not in ("http", "https")
+                    or not parsed.hostname
+                    or parsed.hostname.lower() not in LOOPBACK_HOSTS
+                    or port not in allowed_ports):
                 raise HTTPException(status_code=403, detail="跨站请求被拒绝")
 
     @app.middleware("http")
@@ -75,7 +80,13 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
                 if not supplied or not hmac.compare_digest(supplied, token):
                     return JSONResponse({"error": {"code": "unauthorized",
                                                    "message": "缺少本地访问令牌"}}, status_code=401)
-            return await call_next(request)
+            response = await call_next(request)
+            response.headers.setdefault(
+                "Content-Security-Policy",
+                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                "img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'",
+            )
+            return response
         except HTTPException as exc:
             return JSONResponse({"error": {"code": "forbidden", "message": exc.detail}},
                                 status_code=exc.status_code)
@@ -85,6 +96,17 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
         if path is None:
             raise HTTPException(status_code=404, detail="运行不存在")
         return path
+
+    def safe_file(run_path: Path, *parts: str) -> Path:
+        root = run_path.resolve()
+        target = run_path.joinpath(*parts).resolve()
+        try:
+            target.relative_to(root)
+        except ValueError:
+            raise HTTPException(status_code=403, detail="文件路径越界") from None
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="文件不存在")
+        return target
 
     @app.get("/api/health")
     def health() -> dict:
@@ -155,27 +177,25 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
         path = resolve(run_id)
         if not all(ch.isalnum() or ch in "_-" for ch in bvid):
             raise HTTPException(status_code=400, detail="非法 BV")
-        cover = path / "covers" / f"{bvid}.jpg"
-        if not cover.exists():
-            raise HTTPException(status_code=404, detail="封面不存在")
+        cover = safe_file(path, "covers", f"{bvid}.jpg")
         return FileResponse(cover, media_type="image/jpeg")
 
     @app.get("/api/runs/{run_id}/report")
     def get_report(run_id: str) -> dict:
         path = resolve(run_id)
-        if report_is_stale(path):
-            raise HTTPException(status_code=409, detail="报告早于当前分析任务书，已拒绝展示旧报告")
-        text = report_text(run_id, path)
-        if text is None:
-            raise HTTPException(status_code=404, detail="报告尚未生成")
-        return {"run_id": run_id, "markdown": text}
+        valid, reason = artifact_status(path)
+        if not valid:
+            raise HTTPException(status_code=409, detail=f"报告不属于当前有效批次（{reason}）")
+        report = safe_file(path, "report.md")
+        return {"run_id": run_id, "markdown": report.read_text(encoding="utf-8")}
 
     @app.get("/api/runs/{run_id}/acceptance")
     def get_acceptance(run_id: str) -> dict:
         path = resolve(run_id)
-        file = path / "acceptance.csv"
-        if not file.exists():
-            raise HTTPException(status_code=404, detail="验收表尚未生成")
+        valid, reason = artifact_status(path)
+        if not valid:
+            raise HTTPException(status_code=409, detail=f"验收表不属于当前有效批次（{reason}）")
+        file = safe_file(path, "acceptance.csv")
         return {"run_id": run_id, "csv": file.read_text(encoding="utf-8-sig")}
 
     @app.post("/api/index/rebuild")

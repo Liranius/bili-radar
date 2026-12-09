@@ -114,6 +114,7 @@ p { line-height: 1.6; }
 .pill { display: inline-block; padding: 3px 7px; border-radius: 6px; background: #f2f4f7; color: var(--muted); font-size: 11px; white-space: nowrap; }
 .pill.good { background: var(--good-soft); color: var(--good); }
 .pill.warn { background: var(--warn-soft); color: var(--warn); }
+.pill.bad { background: var(--danger-soft); color: var(--danger); }
 .mutedpill { background: #f2f4f7; color: var(--muted); }
 
 .summary-strip { display: grid; grid-template-columns: 1fr 2fr 1fr 1fr; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; margin-bottom: 12px; }

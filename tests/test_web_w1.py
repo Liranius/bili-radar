@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from archive_refs import archive_field
+import copy
 import gc
 import hashlib
 import json
@@ -50,17 +51,12 @@ def _make_run(root: Path, *, accepted: list[str] | None = None,
                        "original_text": "测试标题一" if bvid == BV1 else "测试标题二",
                        "redactions": []}],
         }, ensure_ascii=False), encoding="utf-8")
-        analysis = {
-            "bvid": bvid, "evidence_level": "metadata_only",
-            "structure": [], "hook": None,
-            "highlights": [{"claim_type": "title_claim", "evidence_source": "title",
-                            "verification": "verified", "evidence_id": "E0",
-                            "quote": "测试标题一" if bvid == BV1 else "测试标题二",
-                            "type": "insight", "strength": 3, "why": "标题"}],
-            "virality": {"status": "hypothesis", "title_formula": "测试",
-                         "emotion": [], "audience": "", "share_reason": ""},
-            "scores": {"hook": None, "structure": None, "evidence": 3, "emotion": 3},
-        }
+        analysis = copy.deepcopy(json.loads(
+            (ROOT / "schemas" / "vectors" / "title-only.json").read_text(encoding="utf-8")))
+        analysis["bvid"] = bvid
+        analysis["meta"]["title"] = "测试标题一" if bvid == BV1 else "测试标题二"
+        analysis["highlights"][0]["quote"] = analysis["meta"]["title"]
+        analysis["highlights"][0]["evidence_id"] = "E0"
         (run / "analysis" / f"{bvid}.json").write_text(
             json.dumps(analysis, ensure_ascii=False), encoding="utf-8")
     accepted = [BV1] if accepted is None else accepted
@@ -108,7 +104,13 @@ def test_auth_and_readonly_api():
         assert client.get("/api/runs").status_code == 401
         assert client.get("/api/health").status_code == 200
         assert client.get("/api/session?token=test-token").status_code == 200
-        assert client.get("/api/runs").status_code == 200
+        runs_response = client.get("/api/runs")
+        assert runs_response.status_code == 200
+        assert "Content-Security-Policy" in runs_response.headers
+        null_origin = client.get("/api/runs", headers={"origin": "null"})
+        assert null_origin.status_code == 403
+        bad_origin = client.get("/api/runs", headers={"origin": "http://127.0.0.1:9999"})
+        assert bad_origin.status_code == 403
         assert client.get(f"/api/runs/{RUN_ID}").status_code == 200
         assert client.get(f"/api/runs/{RUN_ID}/videos").status_code == 200
         assert client.get(f"/api/runs/{RUN_ID}/videos/{BV1}").status_code == 200
@@ -128,8 +130,11 @@ def test_effective_batch_isolation():
         summary = client.get(f"/api/runs/{RUN_ID}").json()
         assert summary["counts"]["accepted"] == 1
         assert summary["counts"]["pending"] == 1
+        assert summary["metrics"]["a3"] == 1
+        assert summary["metrics"]["a3_total"] == 1
         videos = client.get(f"/api/runs/{RUN_ID}/videos").json()["videos"]
         assert {row["bvid"]: row["analysis"] for row in videos} == {BV1: True, BV2: False}
+        assert videos[0]["analysis_state"] == "valid"
         assert client.get(f"/api/runs/{RUN_ID}/videos/{BV2}").json()["analysis"] is None
 
         # 新任务书已生成但尚未收集：旧正式分析必须全部隔离
@@ -197,6 +202,8 @@ def test_real_runs_metrics_and_readonly():
         assert ai_data["coverage"]["platform_truncated"] is True
         assert ai_data["coverage"]["candidate_count"] == 18
         assert ai_data["counts"]["videos"] == 10
+        assert ai_data["metrics"]["a8l"]["status"] == "not_applicable"
+        assert m4_data["metrics"]["a8l"]["status"] == "not_integrated"
         assert _snapshot(m4) == before_m4
         assert _snapshot(ai) == before_ai
     finally:
@@ -246,6 +253,7 @@ def test_empty_run_degrades():
         client = _client(tmp)
         summary = client.get(f"/api/runs/{RUN_ID}").json()
         assert summary["counts"]["videos"] == 0
+        assert summary["metrics"]["a3_total"] == 0
         assert client.get(f"/api/runs/{RUN_ID}/videos").json()["videos"] == []
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -279,6 +287,104 @@ def test_stale_report_is_not_served():
         client = _client(tmp)
         response = client.get(f"/api/runs/{RUN_ID}/report")
         assert response.status_code == 409
-        assert "旧报告" in response.json()["detail"]
+        assert "不属于当前有效批次" in response.json()["detail"]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+def test_invalid_schema_is_reported_without_false_success():
+    tmp = ROOT / "data" / "_test_web_schema"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        run = _make_run(tmp)
+        analysis_path = run / "analysis" / f"{BV1}.json"
+        analysis = json.loads(analysis_path.read_text(encoding="utf-8"))
+        analysis["forbidden_extra_field"] = True
+        analysis_path.write_text(json.dumps(analysis, ensure_ascii=False), encoding="utf-8")
+        client = _client(tmp)
+        summary = client.get(f"/api/runs/{RUN_ID}").json()
+        assert summary["metrics"]["a3"] == 0
+        assert summary["metrics"]["a3_total"] == 1
+        rows = client.get(f"/api/runs/{RUN_ID}/videos").json()["videos"]
+        target = next(row for row in rows if row["bvid"] == BV1)
+        assert target["analysis"] is True
+        assert target["analysis_state"] == "invalid"
+        assert target["schema_valid"] is False
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+def test_file_access_cannot_escape_run_via_junction():
+    import subprocess
+
+    tmp = ROOT / "data" / "_test_web_junction"
+    outside = ROOT / "data" / "_test_web_junction_outside"
+    shutil.rmtree(tmp, ignore_errors=True)
+    shutil.rmtree(outside, ignore_errors=True)
+    try:
+        run = _make_run(tmp)
+        covers = run / "covers"
+        shutil.rmtree(covers, ignore_errors=True)
+        outside.mkdir(parents=True)
+        (outside / f"{BV1}.jpg").write_bytes(b"outside-secret")
+        created = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(covers), str(outside)],
+            capture_output=True, text=True,
+        )
+        if created.returncode != 0:
+            return
+        client = _client(tmp)
+        response = client.get(f"/api/runs/{RUN_ID}/covers/{BV1}")
+        assert response.status_code in (403, 404)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+        shutil.rmtree(outside, ignore_errors=True)
+
+def test_report_and_acceptance_share_batch_validity():
+    import os
+    import time
+
+    tmp = ROOT / "data" / "_test_web_acceptance_batch"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        run = _make_run(tmp)
+        (run / "acceptance.csv").write_text("bvid,analysis\nBV1,True\n", encoding="utf-8")
+        client = _client(tmp)
+        assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 200
+        assert client.get(f"/api/runs/{RUN_ID}/acceptance").status_code == 200
+
+        old = time.time() - 60
+        os.utime(run / "report.md", (old, old))
+        os.utime(run / "acceptance.csv", (old, old))
+        assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 409
+        assert client.get(f"/api/runs/{RUN_ID}/acceptance").status_code == 409
+
+        # 重新生成有效产物后恢复
+        now = time.time() + 1
+        for name in ("report.md", "acceptance.csv"):
+            (run / name).write_text("# 新报告\n" if name.endswith(".md") else "bvid\nBV1\n",
+                                    encoding="utf-8")
+            os.utime(run / name, (now, now))
+        assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 200
+        assert client.get(f"/api/runs/{RUN_ID}/acceptance").status_code == 200
+
+        # 空任务书批次：即使有报告也不得展示
+        for job in (run / "analysis" / "jobs").glob("*.final.md"):
+            job.unlink()
+        assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 409
+        assert client.get(f"/api/runs/{RUN_ID}/acceptance").status_code == 409
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+def test_partition_ranking_a8l_not_applicable():
+    tmp = ROOT / "data" / "_test_web_partition"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        run = _make_run(tmp)
+        payload = json.loads((run / "videos.json").read_text(encoding="utf-8"))
+        payload["query"] = {"source": "ranking", "rid": 4}
+        (run / "videos.json").write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        client = _client(tmp)
+        data = client.get(f"/api/runs/{RUN_ID}").json()
+        assert data["metrics"]["a8l"]["applicable"] is False
+        assert data["metrics"]["a8l"]["status"] == "not_applicable"
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

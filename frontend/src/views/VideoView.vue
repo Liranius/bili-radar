@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../api'
 
@@ -10,19 +10,26 @@ const error = ref('')
 const activeTab = ref<'analysis' | 'transcript' | 'evidence'>('analysis')
 const runId = computed(() => String(route.params.runId))
 const bvid = computed(() => String(route.params.bvid))
+let requestSeq = 0
 
 async function load() {
+  const seq = ++requestSeq
+  const targetRun = runId.value
+  const targetBvid = bvid.value
   loading.value = true
   error.value = ''
+  detail.value = null
+  activeTab.value = 'analysis'
   try {
-    detail.value = await api(`/api/runs/${runId.value}/videos/${bvid.value}`)
+    const data = await api(`/api/runs/${targetRun}/videos/${targetBvid}`)
+    if (seq === requestSeq) detail.value = data
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
+    if (seq === requestSeq) error.value = e instanceof Error ? e.message : String(e)
   } finally {
-    loading.value = false
+    if (seq === requestSeq) loading.value = false
   }
 }
-onMounted(load)
+watch(() => [route.params.runId, route.params.bvid], load, { immediate: true })
 
 const claims = computed(() => detail.value?.analysis?.highlights || [])
 const hook = computed(() => detail.value?.analysis?.hook || null)

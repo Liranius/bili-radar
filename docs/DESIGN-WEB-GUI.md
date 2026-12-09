@@ -699,7 +699,7 @@ W1 只读工作台已实现，范围严格限制为历史运行浏览，不创�
 - Web 读取使用进程内 `_READ_LOCK` 串行化全局脱敏上下文；每次读取前按 run 恢复映射，不把上一运行映射带入下一运行；
 - 允许写入仅限 `state/gui.sqlite`、`state/web-token`；不写 `data/runs`。
 
-**P1-2 有效分析批次**
+**P1-2 有效分析批次与报告有效性**
 
 GUI 的 run summary、video list、video detail 全部复用 `report_analysis._load()` 的批次规则：
 
@@ -709,6 +709,20 @@ GUI 的 run summary、video list、video detail 全部复用 `report_analysis._l
 - 新任务书未收集时旧分析清零；
 - 部分收集显示 accepted/待处理；
 - 旧格式无批次时按报告逻辑回退。
+- 报告/验收表另用 `artifact_status()`：空任务书、未收集、collect 晚于产物、新任务书晚于产物均 409；只有当前批次可展示/导出。
+
+**P1-2b A3 与 schema**
+
+- A3 使用 `a3_valid / a3_total`（accepted），不是 videos 分母；
+- 视频列表三态：`not_analyzed / valid / invalid`，`schema_valid` 来自正式 schema 校验；
+- `VideoView`/`RunView`/`ReportView` watch 路由参数，清空旧对象并丢弃过期响应；
+- 封面/报告/验收表文件解析真实路径后必须位于 run 根目录内。
+
+**P2**
+
+- 关键词运行展示候选/入选/平台截断；
+- A8-L 仅全站 `rid=0` 显示 W2 接入；关键词/分区显示不适用；
+- CSP、Origin:null 拒绝、安全回归补齐。
 
 ### 16.3 W1 验收映射
 
@@ -724,7 +738,7 @@ GUI 的 run summary、video list、video detail 全部复用 `report_analysis._l
 | W1-A8 | 两个运行交替/并发读取，返回各自 run_id；读锁串行化脱敏上下文 |
 | W1-A9 | 删除 `state/gui.sqlite` 后重建索引读数正确 |
 | W1-A10 | 未授权 401、非法 run_id 404、Host/Origin 校验、路径白名单、Vue 默认转义 |
-| W1-A11 | Playwright 真实浏览器：首页→运行→视频→文稿→报告→刷新 |
+| W1-A11 | Playwright：首页→运行→视频→文稿→报告→刷新；视频/运行/报告切换、前进后退、快速切换 |
 | W1-A12 | 236 原有测试 + W1 API/浏览器回归 |
 
 ### 16.4 W1 已知边界

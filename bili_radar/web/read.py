@@ -5,12 +5,15 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
+from .. import schema as schema_lib
+from ..analyze import load_schema
 from ..asr import effective_metrics, transcript_state
 from ..limits import read_limit_snapshot
 from ..report_analysis import build_stats, load_run_readonly
 from ..run import Run
 
 _READ_LOCK = threading.RLock()
+_SCHEMA = load_schema()
 
 
 def _counts(stats: dict) -> dict:
@@ -30,6 +33,41 @@ def _counts(stats: dict) -> dict:
         "a4": counts.get("a4", 0),
         "a8": counts.get("a8", 0),
     }
+
+
+def artifact_status(path: Path) -> tuple[bool, str]:
+    """检查 report/acceptance 是否仍属于当前有效分析批次。
+
+    不只看 mtime：任务书为空、collect 未发生、collect 晚于产物、新任务书晚于产物，
+    都视为过期；没有 jobs 目录的旧运行保留 legacy 兼容。
+    """
+
+    jobs_dir = path / "analysis" / "jobs"
+    if not jobs_dir.exists():
+        return True, "legacy"
+    jobs = list(jobs_dir.glob("*.final.md"))
+    if not jobs:
+        return False, "empty_batch"
+    manifest = Run(path).read_json("manifest.json", {}) or {}
+    collect = (manifest.get("stages") or {}).get("analyze_collect") or {}
+    if not collect:
+        return False, "not_collected"
+    accepted = collect.get("accepted_bvids")
+    if isinstance(accepted, list) and not accepted:
+        return False, "empty_batch"
+    updated = float(collect.get("updated_ts") or 0)
+    latest_job = max(item.stat().st_mtime for item in jobs)
+    for name in ("report.md", "acceptance.csv"):
+        artifact = path / name
+        if not artifact.exists():
+            continue
+        if artifact.stat().st_mtime + 0.001 < max(updated, latest_job):
+            return False, f"{name}_older_than_batch"
+    return True, "current"
+
+
+def report_status(path: Path) -> tuple[bool, str]:
+    return artifact_status(path)
 
 
 def run_summary(run_id: str, path: Path) -> dict:
@@ -58,6 +96,9 @@ def run_summary(run_id: str, path: Path) -> dict:
             workflow = "complete"
     elif counts["accepted"]:
         workflow = "complete"
+    report_valid, report_reason = artifact_status(path)
+    rid = int(query.get("rid") or 0) if mode == "ranking" else None
+    a8l_applicable = mode == "ranking" and rid == 0
     return {
         "run_id": run_id,
         "mode": mode,
@@ -69,14 +110,18 @@ def run_summary(run_id: str, path: Path) -> dict:
         "counts": counts,
         "metrics": {
             "a1": counts["a1"], "a2": counts["a2"], "a3": counts["a3_valid"],
+            "a3_total": counts["a3_total"],
             "a4": counts["a4"], "a8": counts["a8"], "videos": counts["videos"],
             "a8l": {
-                "applicable": mode == "ranking",
-                "status": "not_integrated" if mode == "ranking" else "not_applicable",
-                "message": "W2 接入人工复核后计算" if mode == "ranking" else "非全站排行榜不适用",
+                "applicable": a8l_applicable,
+                "status": "not_integrated" if a8l_applicable else "not_applicable",
+                "message": ("W2 接入人工复核后计算" if a8l_applicable
+                            else "仅全站排行榜 rid=0 适用"),
             },
         },
         "has_report": (path / "report.md").exists(),
+        "report_valid": report_valid,
+        "report_reason": report_reason,
         "stages": (Run(path).read_json("manifest.json", {}) or {}).get("stages") or {},
     }
 
@@ -93,6 +138,11 @@ def video_rows(run_id: str, path: Path) -> list[dict]:
         transcript = run.read_json(f"transcripts/{bvid}.json", {}) or {}
         metrics = effective_metrics(transcript)
         state = transcript_state(transcript)
+        schema_valid = None
+        analysis_state = "not_analyzed"
+        if analysis is not None:
+            schema_valid = not schema_lib.validate(analysis, _SCHEMA)
+            analysis_state = "valid" if schema_valid else "invalid"
         title_claims = sum(1 for c in (analysis or {}).get("highlights") or []
                            if c.get("claim_type") == "title_claim")
         non_title = sum(1 for c in (analysis or {}).get("highlights") or []
@@ -111,7 +161,8 @@ def video_rows(run_id: str, path: Path) -> list[dict]:
             "transcript_chars": metrics["chars"],
             "transcript_coverage": metrics["coverage"],
             "analysis": analysis is not None,
-            "schema_valid": analysis is not None,
+            "analysis_state": analysis_state,
+            "schema_valid": schema_valid,
             "evidence_level": (analysis or {}).get("evidence_level", ""),
             "title_claims": title_claims,
             "non_title_claims": non_title,
@@ -158,6 +209,9 @@ def video_detail(run_id: str, path: Path, bvid: str) -> dict | None:
             "segments": transcript.get("segments") or [],
         },
         "analysis": analysis,
+        "analysis_state": ("valid" if analysis and not schema_lib.validate(analysis, _SCHEMA)
+                           else "invalid" if analysis else "not_analyzed"),
+        "schema_valid": (not schema_lib.validate(analysis, _SCHEMA)) if analysis else None,
         "evidence": evidence.get("items") or [],
         "review": {"language": None, "quality": None, "status": "not_integrated"},
         "degraded": degraded,

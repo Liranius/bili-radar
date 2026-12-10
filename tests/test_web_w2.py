@@ -226,3 +226,25 @@ def test_m4_import_uses_source_audio_fingerprint():
         assert row["language_stale"] is True
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+def test_quality_review_recalculates_a8l():
+    tmp = ROOT / "data" / "_test_w2_quality_recalc"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        client = _client(tmp)
+        assert client.post(f"/api/runs/{M4}/reviews/import").status_code == 200
+        rank3 = client.get(f"/api/runs/{M4}/reviews/transcript/{BV}").json()
+        revision = rank3["revisions"][-1]["revision"]
+        payload = {"classification": "L", "status": "fail", "page": 1, "corrections": []}
+        response = client.put(f"/api/runs/{M4}/reviews/transcript/{BV}",
+                              json=payload, headers={"If-Match": str(revision)})
+        assert response.status_code == 200
+        summary = response.json()["a8l"]
+        assert (summary["status"], summary["numerator"], summary["denominator"]) == ("fail", 3, 5)
+        pass_payload = {**payload, "status": "pass"}
+        response = client.put(f"/api/runs/{M4}/reviews/transcript/{BV}",
+                              json=pass_payload, headers={"If-Match": str(revision + 1)})
+        assert response.status_code == 200
+        assert response.json()["a8l"]["numerator"] == 4
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

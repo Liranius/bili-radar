@@ -149,6 +149,20 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
                             samesite="strict", path="/")
         return {"ok": True, "readonly": True}
 
+    def review_state(run_id: str, path: Path, bvid: str) -> str:
+        language = reviews.latest(run_id, "language", bvid)
+        quality = reviews.latest(run_id, "transcript", bvid)
+        if language and (reviews._is_stale(path, language) or
+                         (quality and reviews._is_stale(path, quality))):
+            return "stale"
+        if not language:
+            return "pending"
+        if language.get("classification") in ("N", "U"):
+            return "done"
+        if quality:
+            return "done"
+        return "language_done"
+
     def attach_a8l(run_id: str, path: Path, summary: dict) -> None:
         overlay = gui_dir / run_id / "reviews"
         if not overlay.exists():
@@ -194,6 +208,8 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
     def get_videos(run_id: str, filter: str = "all", q: str = "") -> dict:
         path = resolve(run_id)
         rows = video_rows(run_id, path)
+        for row in rows:
+            row["review_status"] = review_state(run_id, path, row["bvid"])
         if filter == "failed":
             rows = [row for row in rows if row["degraded"] or not row["analysis"]]
         elif filter == "awaiting":
@@ -341,7 +357,9 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
             raise HTTPException(status_code=400, detail="If-Match 必须是 revision") from None
         record = reviews.append(run_id, path, kind, bvid, payload, expected_revision=expected)
         rows = video_rows(run_id, path)
-        return {"record": record, "a8l": compute_a8l(Run(path), reviews, rows)}
+        a8l = compute_a8l(Run(path), reviews, rows)
+        reviews.write_metrics(run_id, a8l)
+        return {"record": record, "a8l": a8l}
 
     @app.put("/api/runs/{run_id}/reviews/language/{bvid}")
     def put_language(run_id: str, bvid: str, request: Request, payload: dict = Body(...)) -> dict:
@@ -361,7 +379,10 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
             raise HTTPException(status_code=404, detail="M4 归档不存在") from None
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
-        return {"run_id": run_id, "imported": result}
+        rows = video_rows(run_id, path)
+        a8l = compute_a8l(Run(path), reviews, rows)
+        reviews.write_metrics(run_id, a8l)
+        return {"run_id": run_id, "imported": result, "a8l": a8l}
 
     @app.get("/api/runs/{run_id}/metrics/a8l")
     def metrics_a8l(run_id: str) -> dict:
@@ -377,7 +398,9 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
         if not valid:
             raise HTTPException(status_code=409, detail=f"报告不属于当前有效批次（{reason}）")
         report = safe_file(path, "report.md")
-        return {"run_id": run_id, "markdown": report.read_text(encoding="utf-8")}
+        rows = video_rows(run_id, path)
+        return {"run_id": run_id, "markdown": report.read_text(encoding="utf-8"),
+                "a8l": compute_a8l(Run(path), reviews, rows)}
 
     @app.get("/api/runs/{run_id}/acceptance")
     def get_acceptance(run_id: str) -> dict:
@@ -388,7 +411,9 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
         if not valid:
             raise HTTPException(status_code=409, detail=f"验收表不属于当前有效批次（{reason}）")
         file = safe_file(path, "acceptance.csv")
-        return {"run_id": run_id, "csv": file.read_text(encoding="utf-8-sig")}
+        rows = video_rows(run_id, path)
+        return {"run_id": run_id, "csv": file.read_text(encoding="utf-8-sig"),
+                "a8l": compute_a8l(Run(path), reviews, rows)}
 
     @app.post("/api/index/rebuild")
     def rebuild() -> dict:

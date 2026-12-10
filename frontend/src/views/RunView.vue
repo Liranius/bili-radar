@@ -7,6 +7,9 @@ const route = useRoute()
 const run = ref<RunSummary | null>(null)
 const videos = ref<VideoRow[]>([])
 const a8l = ref<any>(null)
+const reviewLabels: Record<string, string> = {
+  pending: '待复核', language_done: '待质量', done: '已完成', stale: '已过期',
+}
 const loading = ref(true)
 const error = ref('')
 const filter = ref('all')
@@ -139,7 +142,7 @@ const coverageText = computed(() => {
                   <span v-else-if="row.analysis_state === 'invalid'" class="pill bad">校验失败</span>
                   <span v-else class="pill warn">待分析</span>
                 </td>
-                <td><span class="pill mutedpill">W2</span></td>
+                <td><span class="pill" :class="row.review_status === 'done' ? 'good' : row.review_status === 'stale' ? 'bad' : 'warn'">{{ reviewLabels[row.review_status] || '待复核' }}</span></td>
               </tr>
             </tbody>
           </table>

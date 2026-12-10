@@ -23,7 +23,7 @@ data/gui/<run_id>/
     language/<bvid>.json
     transcript/<bvid>.json
     events.jsonl
-  a8l.json          # 可选派生快照；接口实时计算为准
+  a8l.json          # 派生快照；写入复核/导入后更新，接口实时计算为准
 ```
 
 复核文件保存 `revisions[]`，当前指针为最后一条；写入使用临时文件原子替换。正式运行目录、分析、报告、验收表保持只读。
@@ -93,6 +93,7 @@ bili-radar metrics --run-dir <run_dir> --gui-dir data/gui
 
 ## 7. 已执行验证
 
+- 复核写入/导入后同步 `a8l.json`；`/report`、`/acceptance` API 也返回同一 A8-L 摘要。
 - `tests/test_web_w2.py`：
   - `test_transcript_evidence_and_audio_range`
   - `test_review_overlay_write_cas_and_a8l_import`

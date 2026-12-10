@@ -212,6 +212,18 @@ class ReviewStore:
         with path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
 
+    def write_metrics(self, run_id: str, payload: dict) -> None:
+        run_dir = self._run_dir(run_id)
+        path = run_dir / "a8l.json"
+        try:
+            path.parent.resolve().relative_to(run_dir)
+        except ValueError:
+            raise ReviewError("复核路径越界") from None
+        run_dir.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+
     def summary(self, run_id: str, run_path: Path, videos: list[dict]) -> list[dict]:
         rows = []
         for video in videos:

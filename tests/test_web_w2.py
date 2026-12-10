@@ -98,9 +98,15 @@ def test_review_overlay_write_cas_and_a8l_import():
         run_summary = client.get(f"/api/runs/{M4}").json()
         assert run_summary["metrics"]["a8l"]["status"] == "pass"
         assert run_summary["metrics"]["a8l"]["numerator"] == 4
+        assert client.get(f"/api/runs/{M4}/report").json()["a8l"]["numerator"] == 4
+        assert client.get(f"/api/runs/{M4}/acceptance").json()["a8l"]["numerator"] == 4
+        videos = client.get(f"/api/runs/{M4}/videos").json()["videos"]
+        assert {row["review_status"] for row in videos} == {"done"}
         assert (summary["numerator"], summary["denominator"]) == (4, 5)
         assert summary["counts"] == {"L": 4, "N": 5, "M": 1, "U": 0}
         assert summary["ratio"] == 0.8
+        snapshot = json.loads((tmp / "gui" / M4 / "a8l.json").read_text(encoding="utf-8"))
+        assert (snapshot["numerator"], snapshot["denominator"]) == (4, 5)
         rank8 = next(row for row in summary["rows"] if row["rank"] == 8)
         assert rank8["classification"] == "L" and rank8["quality"] == "pass"
         reviews = client.get(f"/api/runs/{M4}/reviews").json()["reviews"]

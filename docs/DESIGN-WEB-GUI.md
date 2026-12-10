@@ -740,11 +740,11 @@ GUI 的 run summary、video list、video detail 全部复用 `report_analysis._l
 | W1-A3 | AI编程：partial、候选 18、入选 10、平台截断 |
 | W1-A4 | M4 A1–A4 10/10、A8 4/10；AI编程 A2 9/10、A8 10/10 |
 | W1-A5 | 源运行文件哈希/修改时间前后一致；缺映射不写回 |
-| W1-A6 | 批次隔离测试：2 条分析只接受 1 条时 accepted=1、pending=1；新批次旧分析不显示 |
+| W1-A6 | 部分收集、重新 emit-jobs、空任务书、同秒批次均隔离；report/acceptance 独立绑定批次/集合/指纹，过期 409 |
 | W1-A7 | 旧运行/空运行/缺产物降级（`test_empty_run_degrades` 等） |
 | W1-A8 | 两个运行交替/并发读取，返回各自 run_id；读锁串行化脱敏上下文 |
 | W1-A9 | 删除 `state/gui.sqlite` 后重建索引读数正确 |
-| W1-A10 | 未授权 401、非法 run_id 404、Host/Origin 校验、路径白名单、Vue 默认转义 |
+| W1-A10 | 运行目录/关键目录 junction、非法 BV/动态路径、401/403/404、CSP/Origin 校验 |
 | W1-A11 | Playwright：首页→运行→视频→文稿→报告→刷新；视频/运行/报告切换、前进后退、快速切换 |
 | W1-A12 | 236 原有测试 + W1 API/浏览器回归 |
 

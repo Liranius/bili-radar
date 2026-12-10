@@ -482,3 +482,109 @@ def test_file_symlink_cannot_escape_run():
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
         outside.unlink(missing_ok=True)
+
+def test_run_directory_junction_outside_runs_is_ignored():
+    import subprocess
+    import pytest
+
+    tmp = ROOT / "data" / "_test_web_run_junction"
+    outside = ROOT / "data" / "_test_web_external_run"
+    shutil.rmtree(tmp, ignore_errors=True)
+    shutil.rmtree(outside, ignore_errors=True)
+    try:
+        external_run = _make_run(outside)
+        (tmp / "runs").mkdir(parents=True)
+        linked = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(tmp / "runs" / RUN_ID), str(external_run)],
+            capture_output=True, text=True,
+        )
+        if linked.returncode != 0:
+            pytest.skip("当前环境无法创建 Windows junction")
+        client = _client(tmp)
+        listed = client.get("/api/runs").json()["runs"]
+        assert all(item["run_id"] != RUN_ID for item in listed)
+        assert client.get(f"/api/runs/{RUN_ID}").status_code == 404
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+        shutil.rmtree(outside, ignore_errors=True)
+
+
+def test_invalid_bvid_never_reads_external_transcript():
+    tmp = ROOT / "data" / "_test_web_invalid_bvid"
+    outside = ROOT / "data" / "_test_web_invalid_bvid_external.json"
+    shutil.rmtree(tmp, ignore_errors=True)
+    outside.unlink(missing_ok=True)
+    try:
+        run = _make_run(tmp, accepted=[BV1])
+        payload = json.loads((run / "videos.json").read_text(encoding="utf-8"))
+        payload["videos"][0]["bvid"] = "..\\outside-marker"
+        (run / "videos.json").write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        outside.write_text("outside-transcript-marker", encoding="utf-8")
+        client = _client(tmp)
+        response = client.get(f"/api/runs/{RUN_ID}/videos/{BV1}")
+        assert response.status_code in (403, 404)
+        assert "outside-transcript-marker" not in response.text
+        listing = client.get(f"/api/runs/{RUN_ID}/videos")
+        assert listing.status_code in (403, 404)
+        assert "outside-transcript-marker" not in listing.text
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+        outside.unlink(missing_ok=True)
+
+def test_cli_emit_jobs_invalidates_bound_artifacts():
+    import subprocess
+    import sys
+
+    tmp = ROOT / "data" / "_test_web_cli_emit"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        run = _make_run(tmp)
+
+        def cli(*args):
+            result = subprocess.run(
+                [sys.executable, "-m", "bili_radar", *args, "--run-dir", str(run), "--quiet"],
+                cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8", errors="replace",
+            )
+            assert result.returncode == 0, result.stderr
+
+        cli("report", "--format", "md,csv")
+        client = _client(tmp)
+        assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 200
+        assert client.get(f"/api/runs/{RUN_ID}/acceptance").status_code == 200
+
+        # 真实 CLI：生成新任务书但尚未收集
+        cli("analyze", "--emit-jobs")
+        assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 409
+        assert client.get(f"/api/runs/{RUN_ID}/acceptance").status_code == 409
+        summary = client.get(f"/api/runs/{RUN_ID}").json()
+        assert summary["counts"]["accepted"] == 0
+        assert summary["metrics"]["a3_total"] == 0
+
+        # 新批次收集 + 重新生成报告后恢复
+        out = run / "analysis" / "out"
+        out.mkdir(exist_ok=True)
+        (out / f"{BV1}.json").write_bytes((run / "analysis" / f"{BV1}.json").read_bytes())
+        cli("analyze", "--collect")
+        cli("report", "--format", "md,csv")
+        assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 200
+        assert client.get(f"/api/runs/{RUN_ID}/acceptance").status_code == 200
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+def test_bound_artifacts_rejected_when_jobs_empty():
+    from bili_radar.report_analysis import write_outputs
+    from bili_radar.run import Run
+
+    tmp = ROOT / "data" / "_test_web_empty_bound"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        run = _make_run(tmp)
+        write_outputs(Run(run), formats={"md", "csv"})
+        client = _client(tmp)
+        assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 200
+        for job in (run / "analysis" / "jobs").glob("*.final.md"):
+            job.unlink()
+        assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 409
+        assert client.get(f"/api/runs/{RUN_ID}/acceptance").status_code == 409
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

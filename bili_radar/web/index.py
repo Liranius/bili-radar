@@ -47,6 +47,10 @@ class RunIndex:
                 if not (path / "videos.json").exists():
                     continue
                 try:
+                    path.resolve().relative_to(self.runs_dir.resolve())
+                except ValueError:
+                    continue
+                try:
                     ensure_safe_run(path)
                 except UnsafeRunPath:
                     continue

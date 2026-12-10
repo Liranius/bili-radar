@@ -5,16 +5,20 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
+import re
+
 from .. import schema as schema_lib
 from ..analyze import load_schema
 from ..asr import effective_metrics, transcript_state
 from ..limits import read_limit_snapshot
 from ..report_analysis import build_stats, load_run_readonly
+from ..batch import batch_state
 from ..run import Run
 from .safe import ensure_safe_run
 
 _READ_LOCK = threading.RLock()
 _SCHEMA = load_schema()
+BVID_RE = re.compile(r"^[A-Za-z0-9]{1,32}$")
 
 
 def _counts(stats: dict) -> dict:
@@ -52,6 +56,9 @@ def artifact_status(path: Path, name: str = "report.md") -> tuple[bool, str]:
     if not jobs:
         return False, "empty_batch"
     manifest = Run(path).read_json("manifest.json", {}) or {}
+    _, stale_batch = batch_state(Run(path), manifest, has_jobs=True)
+    if stale_batch:
+        return False, "batch_id_mismatch"
     collect = (manifest.get("stages") or {}).get("analyze_collect") or {}
     if not collect:
         return False, "not_collected"
@@ -147,6 +154,8 @@ def video_rows(run_id: str, path: Path) -> list[dict]:
     rows = []
     for video in loaded["videos"]:
         bvid = str(video.get("bvid") or "")
+        if not BVID_RE.match(bvid):
+            continue
         analysis = by_analysis.get(bvid)
         transcript = run.read_json(f"transcripts/{bvid}.json", {}) or {}
         metrics = effective_metrics(transcript)
@@ -186,6 +195,8 @@ def video_rows(run_id: str, path: Path) -> list[dict]:
 
 
 def video_detail(run_id: str, path: Path, bvid: str) -> dict | None:
+    if not BVID_RE.match(str(bvid or "")):
+        return None
     ensure_safe_run(path)
     run = Run(path)
     with _READ_LOCK:

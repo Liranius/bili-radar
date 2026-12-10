@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from .index import RunIndex
 from .read import (acceptance_status, budget_summary, report_status,
                    run_summary, video_detail, video_rows)
-from .safe import UnsafeRunPath
+from .safe import BVID_RE, UnsafeRunPath
 
 ROOT = Path(__file__).resolve().parents[2]
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}

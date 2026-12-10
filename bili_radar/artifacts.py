@@ -10,6 +10,7 @@ import json
 import time
 from pathlib import Path
 
+from .batch import batch_state
 from .run import Run
 
 VALIDITY_PATH = "analysis/artifact-validity.json"
@@ -22,10 +23,18 @@ def _sha256(path: Path) -> str:
 def current_batch(run: Run) -> dict:
     manifest = run.read_json("manifest.json", {}) or {}
     collect = (manifest.get("stages") or {}).get("analyze_collect") or {}
-    latest = run.last_execution("analyze_jobs") or {}
-    batch_id = str(collect.get("jobs_batch") or latest.get("batch") or "")
+    jobs_dir = run.path / "analysis" / "jobs"
+    has_jobs = jobs_dir.exists()
+    latest_batch, stale = batch_state(run, manifest, has_jobs=has_jobs)
+    latest_exec = run.last_execution("analyze_jobs") or {}
+    batch_id = str(latest_batch or latest_exec.get("batch")
+                   or collect.get("jobs_batch") or "")
     accepted = collect.get("accepted_bvids")
     accepted_bvids = sorted({str(v) for v in accepted}) if isinstance(accepted, list) else []
+    empty_batch = has_jobs and not list(jobs_dir.glob("*.final.md"))
+    if stale or empty_batch:
+        batch_id = str(latest_batch or latest_exec.get("batch") or "")
+        accepted_bvids = []
     hashes = {}
     for bvid in accepted_bvids:
         path = run.path / "analysis" / f"{bvid}.json"
@@ -34,7 +43,7 @@ def current_batch(run: Run) -> dict:
     fingerprint = hashlib.sha256(
         json.dumps(hashes, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
     return {"batch_id": batch_id, "accepted_bvids": accepted_bvids,
-            "analysis_fingerprint": fingerprint}
+            "analysis_fingerprint": fingerprint, "empty_batch": empty_batch}
 
 
 def record_artifacts(run: Run, names: list[str]) -> None:
@@ -74,6 +83,8 @@ def validate_artifact(path: Path, name: str) -> tuple[bool | None, str]:
         return False, "artifact_hash_mismatch"
     run = Run(path)
     batch = current_batch(run)
+    if batch.get("empty_batch"):
+        return False, "empty_batch"
     if str(entry.get("batch_id") or "") != str(batch["batch_id"]):
         return False, "batch_id_mismatch"
     if list(entry.get("accepted_bvids") or []) != list(batch["accepted_bvids"]):

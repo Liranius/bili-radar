@@ -140,7 +140,8 @@ class ReviewStore:
         return False
 
     def append(self, run_id: str, run_path: Path, kind: str, bvid: str,
-               payload: dict, *, expected_revision: int | None = None) -> dict:
+               payload: dict, *, expected_revision: int | None = None,
+               fingerprints: dict | None = None) -> dict:
         ensure_safe_run(run_path)
         with _LOCK:
             document = self._load(run_id, kind, bvid)
@@ -153,7 +154,9 @@ class ReviewStore:
             record.update({"run_id": run_id, "bvid": bvid, "kind": kind,
                            "page": page, "reviewer": str(payload.get("reviewer") or "local-user"),
                            "reviewed_at": now_iso(), "revision": latest_revision + 1})
-            record["fingerprints"] = self._fingerprints(run_path, bvid, page)
+            current_fingerprints = self._fingerprints(run_path, bvid, page)
+            record["fingerprints"] = ({**current_fingerprints, **(fingerprints or {})}
+                                      if fingerprints is not None else current_fingerprints)
             self._validate(kind, record)
             revisions.append(record)
             document.update({"run_id": run_id, "bvid": bvid, "kind": kind,

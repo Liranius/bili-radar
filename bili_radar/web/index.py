@@ -103,7 +103,10 @@ class RunIndex:
                     if not isinstance(revisions, list) or not revisions:
                         continue
                     latest = revisions[-1]
-                    status = str(latest.get("classification") or latest.get("status") or "")
+                    if kind == "language":
+                        status = str(latest.get("classification") or "")
+                    else:
+                        status = str(latest.get("status") or "")
                     rows.append((run_dir.name, path.stem, kind, int(latest.get("revision") or 0),
                                  status, str(latest.get("reviewed_at") or "")))
         return rows

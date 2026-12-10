@@ -110,6 +110,9 @@ def test_review_overlay_write_cas_and_a8l_import():
         import sqlite3
         with sqlite3.connect(tmp / "state" / "gui.sqlite") as conn:
             assert conn.execute("SELECT COUNT(*) FROM review_index").fetchone()[0] == 15
+            assert conn.execute(
+                "SELECT status FROM review_index WHERE run_id=? AND bvid=? AND kind='transcript'",
+                (M4, archive_field("m4Video8"))).fetchone()[0] == "pass"
         rank8 = next(row for row in summary["rows"] if row["rank"] == 8)
         assert rank8["classification"] == "L" and rank8["quality"] == "pass"
         reviews = client.get(f"/api/runs/{M4}/reviews").json()["reviews"]
@@ -197,6 +200,29 @@ def test_stale_non_language_review_does_not_break_a8l():
         assert client.get(f"/api/runs/{M4}/metrics/a8l").json()["status"] == "pass"
         rows = client.get(f"/api/runs/{M4}/reviews").json()["reviews"]
         row = next(item for item in rows if item["bvid"] == archive_field("m4Video1"))
+        assert row["language_stale"] is True
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+def test_m4_import_uses_source_audio_fingerprint():
+    tmp = ROOT / "data" / "_test_w2_import_hash"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        (tmp / "runs").mkdir(parents=True)
+        target = tmp / "runs" / M4
+        shutil.copytree(ROOT / "data" / "runs" / M4, target)
+        audio = target / "audio" / (archive_field("m4Video8") + "-p1.m4a")
+        with audio.open("ab") as handle:
+            handle.write(b"tampered")
+        app = create_app(runs_dir=tmp / "runs", state_dir=tmp / "state",
+                         gui_dir=tmp / "gui", token="test-token", test_mode=True)
+        client = TestClient(app)
+        client.get("/api/session?token=test-token")
+        assert client.post(f"/api/runs/{M4}/reviews/import").status_code == 200
+        summary = client.get(f"/api/runs/{M4}/metrics/a8l").json()
+        assert summary["status"] == "stale"
+        rows = client.get(f"/api/runs/{M4}/reviews").json()["reviews"]
+        row = next(item for item in rows if item["bvid"] == archive_field("m4Video8"))
         assert row["language_stale"] is True
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

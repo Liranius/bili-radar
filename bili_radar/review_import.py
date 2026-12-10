@@ -57,6 +57,13 @@ def import_m4(run: Run, store: ReviewStore,
             imported["skipped"] += 1
         else:
             classification = str(record.get("classification") or "U")
+            fingerprints = {}
+            if review_record.get("sha256"):
+                fingerprints["audio_sha256"] = str(review_record["sha256"])
+            transcript_hash = (review_record.get("transcript_sha256")
+                               or record.get("transcript_sha256"))
+            if transcript_hash:
+                fingerprints["transcript_sha256"] = str(transcript_hash)
             store.append(run.path.name, run.path, "language", bvid, {
                 "classification": classification,
                 "page": 1,
@@ -64,7 +71,7 @@ def import_m4(run: Run, store: ReviewStore,
                 "language_span": review_record.get("language_span"),
                 "basis": review_record.get("note") or record.get("language_classification_source") or "M4 归档",
                 "reviewer": str(review.get("reviewer") or "M4-archive"),
-            })
+            }, fingerprints=fingerprints or None)
             imported["language"] += 1
         if record.get("classification") in {"L", "M"}:
             if store.latest(run.path.name, "transcript", bvid):
@@ -85,6 +92,10 @@ def import_m4(run: Run, store: ReviewStore,
                     "basis": note,
                 })
             quality_status = "pass" if record.get("in_A8_L_numerator") or int(record.get("rank") or 0) == 4 else "pending"
+            quality_fingerprints = {}
+            if review_record.get("transcript_sha256") or record.get("transcript_sha256"):
+                quality_fingerprints["transcript_sha256"] = str(
+                    review_record.get("transcript_sha256") or record.get("transcript_sha256"))
             store.append(run.path.name, run.path, "transcript", bvid, {
                 "classification": record.get("classification"),
                 "status": quality_status,
@@ -92,6 +103,6 @@ def import_m4(run: Run, store: ReviewStore,
                 "corrections": corrections,
                 "basis": str(record.get("quality_review_source") or "M4 归档"),
                 "reviewer": str(review.get("reviewer") or "M4-archive"),
-            })
+            }, fingerprints=quality_fingerprints or None)
             imported["quality"] += 1
     return imported

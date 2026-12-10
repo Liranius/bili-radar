@@ -47,6 +47,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     ...(init.headers as Record<string, string> | undefined),
   }
   if (tokenState.token) headers['X-Bili-Radar-Token'] = tokenState.token
+  if (init.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json'
   const response = await fetch(path, { ...init, credentials: 'include', headers })
   const data = await response.json().catch(() => ({}))
   if (!response.ok) {

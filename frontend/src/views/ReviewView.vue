@@ -127,8 +127,8 @@ async function saveLanguage() {
       headers: { 'If-Match': String(revision) },
       body: JSON.stringify(payload),
     })
-    message.value = '语言分类已保存'
     await reloadAll()
+    message.value = '语言分类已保存' 
   } catch (e) {
     saveError.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -154,8 +154,8 @@ async function saveQuality() {
       headers: { 'If-Match': String(revision) },
       body: JSON.stringify(payload),
     })
-    message.value = '质量复核已保存'
     await reloadAll()
+    message.value = '质量复核已保存' 
   } catch (e) {
     saveError.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -169,8 +169,8 @@ async function importM4() {
   message.value = ''
   try {
     const result = await api<any>(`/api/runs/${runId.value}/reviews/import`, { method: 'POST' })
-    message.value = `已导入 ${result.imported.language} 条分类、${result.imported.quality} 条质量复核`
     await reloadAll()
+    message.value = `已导入 ${result.imported.language} 条分类、${result.imported.quality} 条质量复核`
   } catch (e) {
     saveError.value = e instanceof Error ? e.message : String(e)
   } finally {

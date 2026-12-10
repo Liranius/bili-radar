@@ -552,6 +552,14 @@ def test_cli_emit_jobs_invalidates_bound_artifacts():
         assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 200
         assert client.get(f"/api/runs/{RUN_ID}/acceptance").status_code == 200
 
+        # 真实 CLI 产物生成后移除一份任务书：内容集合变化
+        accepted_job = run / "analysis" / "jobs" / f"{BV1}.final.md"
+        backup = accepted_job.read_bytes()
+        accepted_job.unlink()
+        assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 409
+        accepted_job.write_bytes(backup)
+        assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 200
+
         # 真实 CLI：生成新任务书但尚未收集
         cli("analyze", "--emit-jobs")
         assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 409
@@ -586,5 +594,39 @@ def test_bound_artifacts_rejected_when_jobs_empty():
             job.unlink()
         assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 409
         assert client.get(f"/api/runs/{RUN_ID}/acceptance").status_code == 409
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+def test_task_job_set_change_invalidates_and_restore():
+    from bili_radar.report_analysis import write_outputs
+    from bili_radar.run import Run
+
+    tmp = ROOT / "data" / "_test_web_job_set"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        run = _make_run(tmp)
+        write_outputs(Run(run), formats={"md", "csv"})
+        client = _client(tmp)
+        assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 200
+
+        job = run / "analysis" / "jobs" / f"{BV1}.final.md"
+        backup = job.read_bytes()
+        job.unlink()
+        assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 409
+        assert client.get(f"/api/runs/{RUN_ID}/acceptance").status_code == 409
+        summary = client.get(f"/api/runs/{RUN_ID}").json()
+        assert summary["counts"]["accepted"] == 0
+        assert summary["metrics"]["a3_total"] == 0
+
+        job.write_bytes(backup)
+        assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 200
+        assert client.get(f"/api/runs/{RUN_ID}/acceptance").status_code == 200
+
+        # 替换任务书 BV（数量不变）
+        job.rename(run / "analysis" / "jobs" / "BV1000000003.final.md")
+        assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 409
+        # 按新集合重新生成后恢复
+        write_outputs(Run(run), formats={"md", "csv"})
+        assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 200
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

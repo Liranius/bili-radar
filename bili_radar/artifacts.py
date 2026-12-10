@@ -29,9 +29,21 @@ def current_batch(run: Run) -> dict:
     latest_exec = run.last_execution("analyze_jobs") or {}
     batch_id = str(latest_batch or latest_exec.get("batch")
                    or collect.get("jobs_batch") or "")
+    jobs = sorted(jobs_dir.glob("*.final.md")) if has_jobs else []
+    current_jobs = {item.name[:-len(".final.md")] for item in jobs}
+    job_hashes = {item.name: _sha256(item) for item in jobs}
+    jobs_fingerprint = hashlib.sha256(
+        json.dumps(job_hashes, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
     accepted = collect.get("accepted_bvids")
-    accepted_bvids = sorted({str(v) for v in accepted}) if isinstance(accepted, list) else []
-    empty_batch = has_jobs and not list(jobs_dir.glob("*.final.md"))
+    raw_accepted = sorted({str(v) for v in accepted}) if isinstance(accepted, list) else []
+    # 与 report_analysis._load 的有效分析口径一致：批次未换且任务书覆盖。
+    if not has_jobs:
+        accepted_bvids = raw_accepted
+    elif isinstance(accepted, list):
+        accepted_bvids = [bvid for bvid in raw_accepted if bvid in current_jobs]
+    else:
+        accepted_bvids = sorted(current_jobs)
+    empty_batch = has_jobs and not jobs
     if stale or empty_batch:
         batch_id = str(latest_batch or latest_exec.get("batch") or "")
         accepted_bvids = []
@@ -43,7 +55,8 @@ def current_batch(run: Run) -> dict:
     fingerprint = hashlib.sha256(
         json.dumps(hashes, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
     return {"batch_id": batch_id, "accepted_bvids": accepted_bvids,
-            "analysis_fingerprint": fingerprint, "empty_batch": empty_batch}
+            "analysis_fingerprint": fingerprint, "jobs_fingerprint": jobs_fingerprint,
+            "empty_batch": empty_batch}
 
 
 def record_artifacts(run: Run, names: list[str]) -> None:
@@ -91,4 +104,6 @@ def validate_artifact(path: Path, name: str) -> tuple[bool | None, str]:
         return False, "accepted_bvids_mismatch"
     if str(entry.get("analysis_fingerprint") or "") != str(batch["analysis_fingerprint"]):
         return False, "analysis_fingerprint_mismatch"
+    if str(entry.get("jobs_fingerprint") or "") != str(batch["jobs_fingerprint"]):
+        return False, "jobs_fingerprint_mismatch"
     return True, "current"

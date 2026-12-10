@@ -1,6 +1,6 @@
 # 设计：本地 Web GUI 与研究工作流（Phase 3 / W0）
 
-- 状态：**W0 设计已批准；W1 只读工作台实现完成，待复审；W2–W4 未开始**
+- 状态：**W0 设计已批准；W1 只读工作台已正式签收（2026-12-10，`44713a7`）；W2 已获准开展，W3–W4 未开始**
 - 日期：2026-12-09
 - 范围：Phase 3 首版 W1–W4 的设计基线
 - 基线：M1–M4 已签收，现有 236 项测试通过
@@ -742,13 +742,13 @@ GUI 的 run summary、video list、video detail 全部复用 `report_analysis._l
 | W1-A3 | AI编程：partial、候选 18、入选 10、平台截断 |
 | W1-A4 | M4 A1–A4 10/10、A8 4/10；AI编程 A2 9/10、A8 10/10 |
 | W1-A5 | 源运行文件哈希/修改时间前后一致；缺映射不写回 |
-| W1-A6 | 部分收集、重新 emit-jobs、空任务书、同秒批次均隔离；report/acceptance 独立绑定批次/集合/指纹，过期 409 |
+| W1-A6 | 新/旧/混合格式统一校验；缺 accepted_bvids 时从报告卡片与验收 CSV 回查；三份真实 AI工具旧归档复验通过 |
 | W1-A7 | 旧运行/空运行/缺产物降级（`test_empty_run_degrades` 等） |
 | W1-A8 | 两个运行交替/并发读取，返回各自 run_id；读锁串行化脱敏上下文 |
 | W1-A9 | 删除 `state/gui.sqlite` 后重建索引读数正确 |
 | W1-A10 | 运行目录/关键目录 junction、非法 BV/动态路径、401/403/404、CSP/Origin 校验 |
 | W1-A11 | Playwright：首页→运行→视频→文稿→报告→刷新；视频/运行/报告切换、前进后退、快速切换 |
-| W1-A12 | 236 原有测试 + W1 API/浏览器回归 |
+| W1-A12 | 全套 261 passed、1 skipped；compileall/TS/Vite/Playwright 通过 |
 
 ### 16.4 W1 已知边界
 

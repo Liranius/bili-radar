@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import json
 import threading
 from pathlib import Path
 
@@ -40,6 +42,68 @@ def _counts(stats: dict) -> dict:
     }
 
 
+def _current_effective_bvids(path: Path) -> set[str] | None:
+    """按 report_analysis._load 的口径计算当前有效分析 BV 集合。"""
+
+    run = Run(path)
+    payload = run.read_json("videos.json", {}) or {}
+    videos = {str(v.get("bvid")) for v in payload.get("videos") or [] if v.get("bvid")}
+    analyses = set()
+    for item in sorted((path / "analysis").glob("*.json")):
+        try:
+            data = json.loads(item.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        bvid = str((data or {}).get("bvid") or "")
+        if BVID_RE.match(bvid) and bvid in videos:
+            analyses.add(bvid)
+    jobs_dir = path / "analysis" / "jobs"
+    if not jobs_dir.exists():
+        return analyses
+    jobs = {item.name[:-len(".final.md")] for item in jobs_dir.glob("*.final.md")}
+    if not jobs:
+        return set()
+    manifest = run.read_json("manifest.json", {}) or {}
+    _, stale = batch_state(run, manifest, has_jobs=True)
+    if stale:
+        return set()
+    collect = (manifest.get("stages") or {}).get("analyze_collect") or {}
+    accepted = collect.get("accepted_bvids")
+    effective = (set(str(v) for v in accepted) if isinstance(accepted, list) else set(jobs))
+    return effective & jobs & analyses
+
+
+def _artifact_bvids(path: Path, name: str) -> set[str] | None:
+    """从旧版 Markdown 卡片或验收 CSV 回查产物内的接受 BV 集合。"""
+
+    artifact = path / name
+    if not artifact.is_file():
+        return None
+    if name == "report.md":
+        try:
+            text = artifact.read_text(encoding="utf-8")
+        except OSError:
+            return None
+        marker = "## 4. 逐条卡片"
+        if marker not in text:
+            return None
+        section = text.split(marker, 1)[1]
+        found = set(re.findall(r"^- (BV[A-Za-z0-9]+) ·", section, re.M))
+        return found
+    if name == "acceptance.csv":
+        try:
+            with artifact.open(encoding="utf-8-sig", newline="") as handle:
+                rows = list(csv.DictReader(handle))
+        except (OSError, csv.Error):
+            return None
+        if not rows or "analysis" not in rows[0]:
+            return None
+        return {str(row.get("bvid") or "") for row in rows
+                if str(row.get("analysis") or "").strip().lower() in ("true", "1", "yes")
+                and BVID_RE.match(str(row.get("bvid") or ""))}
+    return None
+
+
 def artifact_status(path: Path, name: str = "report.md") -> tuple[bool, str]:
     """报告/验收表独立校验；有绑定记录时严格按批次内容，旧记录才回退 mtime。"""
 
@@ -74,8 +138,13 @@ def artifact_status(path: Path, name: str = "report.md") -> tuple[bool, str]:
         expected_jobs = (Run(path).last_execution("analyze_jobs") or {}).get("count")
     if isinstance(expected_jobs, int) and expected_jobs != len(jobs):
         return False, "jobs_count_mismatch"
-    if not isinstance(accepted, list) and not isinstance(expected_jobs, int):
-        return False, "cannot_verify_batch"
+    if not isinstance(accepted, list):
+        observed = _artifact_bvids(path, name)
+        current = _current_effective_bvids(path)
+        if observed is None or current is None:
+            return False, "cannot_verify_batch"
+        if observed != current:
+            return False, f"{name}_bvid_mismatch"
     updated = float(collect.get("updated_ts") or 0)
     artifact = path / name
     if not artifact.is_file():

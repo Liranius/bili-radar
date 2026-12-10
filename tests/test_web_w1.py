@@ -720,3 +720,73 @@ def test_legacy_csv_only_does_not_validate_old_markdown():
         assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 409
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+def test_real_legacy_ai_tool_archives_without_accepted_bvids():
+    import pytest
+
+    archives = [ROOT / "data" / "runs" / name for name in (
+        archive_field("legacyMixed"),
+        archive_field("legacySingle"),
+    )]
+    if not all(path.exists() for path in archives):
+        pytest.skip("缺少 AI工具 历史归档副本")
+    tmp = ROOT / "data" / "_test_web_ai_tool_legacy"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        (tmp / "runs").mkdir(parents=True)
+        for source in archives:
+            target = tmp / "runs" / source.name
+            shutil.copytree(source, target)
+            assert not (target / "analysis" / "artifact-validity.json").exists()
+            job = next((target / "analysis" / "jobs").glob("*.final.md"))
+            backup = job.read_bytes()
+            job.rename(target / "analysis" / "jobs" / "BV9999999999.final.md")
+            client = _client(tmp)
+            expected = 9 if source.name.startswith("20261129T210409") else 0
+            summary = client.get(f"/api/runs/{source.name}").json()
+            assert summary["counts"]["accepted"] == expected
+            assert summary["report_valid"] is False
+            assert summary["acceptance_valid"] is False
+            assert client.get(f"/api/runs/{source.name}/report").status_code == 409
+            assert client.get(f"/api/runs/{source.name}/acceptance").status_code == 409
+            (target / "analysis" / "jobs" / "BV9999999999.final.md").rename(job)
+            assert client.get(f"/api/runs/{source.name}/report").status_code == 200
+            assert client.get(f"/api/runs/{source.name}/acceptance").status_code == 200
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+def test_real_ai_tool_legacy_mixed_format_cli():
+    import pytest
+
+    source = ROOT / "data" / "runs" / archive_field("legacyMixed")
+    if not source.exists():
+        pytest.skip("缺少 AI工具 历史归档副本")
+    tmp = ROOT / "data" / "_test_web_ai_tool_mixed"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        (tmp / "runs").mkdir(parents=True)
+
+        def prepare() -> tuple[pathlib.Path, pathlib.Path, bytes]:
+            target = tmp / "runs" / source.name
+            shutil.rmtree(target, ignore_errors=True)
+            shutil.copytree(source, target)
+            job = next((target / "analysis" / "jobs").glob("*.final.md"))
+            backup = job.read_bytes()
+            job.rename(target / "analysis" / "jobs" / "BV9999999999.final.md")
+            return target, job, backup
+
+        target, job, backup = prepare()
+        _legacy_cli(tmp, target, "report", "--format", "md")
+        client = _client(tmp)
+        assert client.get(f"/api/runs/{source.name}/report").status_code == 200
+        assert client.get(f"/api/runs/{source.name}/acceptance").status_code == 409
+
+        shutil.rmtree(tmp / "runs", ignore_errors=True)
+        (tmp / "runs").mkdir()
+        target, job, backup = prepare()
+        _legacy_cli(tmp, target, "report", "--format", "csv")
+        client = _client(tmp)
+        assert client.get(f"/api/runs/{source.name}/acceptance").status_code == 200
+        assert client.get(f"/api/runs/{source.name}/report").status_code == 409
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

@@ -107,6 +107,9 @@ def test_review_overlay_write_cas_and_a8l_import():
         assert summary["ratio"] == 0.8
         snapshot = json.loads((tmp / "gui" / M4 / "a8l.json").read_text(encoding="utf-8"))
         assert (snapshot["numerator"], snapshot["denominator"]) == (4, 5)
+        import sqlite3
+        with sqlite3.connect(tmp / "state" / "gui.sqlite") as conn:
+            assert conn.execute("SELECT COUNT(*) FROM review_index").fetchone()[0] == 15
         rank8 = next(row for row in summary["rows"] if row["rank"] == 8)
         assert rank8["classification"] == "L" and rank8["quality"] == "pass"
         reviews = client.get(f"/api/runs/{M4}/reviews").json()["reviews"]

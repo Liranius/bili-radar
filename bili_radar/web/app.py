@@ -50,7 +50,7 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
     gui_dir = Path(gui_dir) if gui_dir else ROOT / "data" / "gui"
     static_dir = Path(static_dir) if static_dir else ROOT / "bili_radar" / "web" / "static"
     token = token or _read_token(state_dir / "web-token")
-    index = RunIndex(runs_dir, state_dir / "gui.sqlite")
+    index = RunIndex(runs_dir, state_dir / "gui.sqlite", gui_dir=gui_dir)
     index.rebuild()
     app = FastAPI(title="bili-radar", version="0.1.0")
     app.state.index = index
@@ -359,6 +359,7 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
         rows = video_rows(run_id, path)
         a8l = compute_a8l(Run(path), reviews, rows)
         reviews.write_metrics(run_id, a8l)
+        index.rebuild()
         return {"record": record, "a8l": a8l}
 
     @app.put("/api/runs/{run_id}/reviews/language/{bvid}")
@@ -382,6 +383,7 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
         rows = video_rows(run_id, path)
         a8l = compute_a8l(Run(path), reviews, rows)
         reviews.write_metrics(run_id, a8l)
+        index.rebuild()
         return {"run_id": run_id, "imported": result, "a8l": a8l}
 
     @app.get("/api/runs/{run_id}/metrics/a8l")

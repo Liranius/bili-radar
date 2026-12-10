@@ -3,6 +3,7 @@ import Dashboard from './views/Dashboard.vue'
 import RunView from './views/RunView.vue'
 import VideoView from './views/VideoView.vue'
 import ReportView from './views/ReportView.vue'
+import ReviewView from './views/ReviewView.vue'
 
 export const router = createRouter({
   history: createWebHashHistory(),
@@ -11,5 +12,6 @@ export const router = createRouter({
     { path: '/runs/:runId', component: RunView },
     { path: '/runs/:runId/videos/:bvid', component: VideoView },
     { path: '/runs/:runId/report', component: ReportView },
+    { path: '/runs/:runId/reviews/:bvid?', component: ReviewView },
   ],
 })

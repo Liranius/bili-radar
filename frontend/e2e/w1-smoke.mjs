@@ -73,6 +73,39 @@ await page.waitForSelector(`text=${privateRefs.ai}`)
 await page.goBack({ waitUntil: 'networkidle' })
 await page.waitForSelector('text=全站排行榜研究报告')
 
+// W2 复核中心 + A8-L 4/5
+await page.evaluate(() => { location.hash = `#/runs/${privateRefs.m4}/reviews` })
+await page.waitForSelector('text=复核中心')
+await page.waitForSelector('text=4/5')
+await page.waitForSelector('text=达标')
+await page.screenshot({ path: path.join(shots, 'review.png'), fullPage: true })
+
+// 质量复核页（M4 第 3 名，已有文稿与音频）
+await page.evaluate(() => { location.hash = `#/runs/${privateRefs.m4}/reviews/${privateRefs.m4Video3}` })
+await page.waitForSelector('text=1. 语言分类')
+await page.getByRole('button', { name: /质量复核/ }).click()
+await page.waitForSelector('text=保存质量复核')
+await page.waitForSelector('text=人工校订')
+await page.screenshot({ path: path.join(shots, 'review-quality.png'), fullPage: true })
+
+// 第 8 名：两处 M4 人工校订可回查
+await page.evaluate(() => { location.hash = `#/runs/${privateRefs.m4}/reviews/${privateRefs.m4Video8}` })
+await page.waitForSelector('text=1. 语言分类')
+await page.getByRole('button', { name: /质量复核/ }).click()
+await page.waitForSelector('text=已保存 2 条校订')
+await page.screenshot({ path: path.join(shots, 'review-rank8.png'), fullPage: true })
+
+// 视频页音频与文稿定位
+await page.evaluate(() => { location.hash = `#/runs/${privateRefs.m4}/videos/${privateRefs.m4Video3}` })
+await page.waitForSelector(`text=${privateRefs.thirdTitlePrefix}`)
+await page.getByRole('button', { name: /文稿/ }).click()
+await page.locator('.transcript-row').first().click()
+await page.waitForTimeout(350)
+const audioState = await page.locator('audio').first().evaluate((el) => ({ src: el.getAttribute('src'), time: el.currentTime }))
+if (!audioState.src?.includes('/audio?page=1') || audioState.time <= 0) {
+  throw new Error(`audio/transcript seek failed: ${JSON.stringify(audioState)}`)
+}
+
 await open(`/runs/${privateRefs.m4}/report`, '全站排行榜研究报告')
 await page.waitForSelector('text=bili-radar 分析报告')
 await page.screenshot({ path: path.join(shots, 'report.png'), fullPage: true })

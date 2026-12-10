@@ -42,11 +42,12 @@ export type VideoRow = {
 
 export const tokenState = { token: '' }
 
-export async function api<T>(path: string): Promise<T> {
-  const response = await fetch(path, {
-    credentials: 'include',
-    headers: tokenState.token ? { 'X-Bili-Radar-Token': tokenState.token } : {},
-  })
+export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers: Record<string, string> = {
+    ...(init.headers as Record<string, string> | undefined),
+  }
+  if (tokenState.token) headers['X-Bili-Radar-Token'] = tokenState.token
+  const response = await fetch(path, { ...init, credentials: 'include', headers })
   const data = await response.json().catch(() => ({}))
   if (!response.ok) {
     const message = data?.error?.message || data?.detail || `请求失败（${response.status}）`
@@ -74,9 +75,12 @@ export function fmtNumber(value: number | null | undefined): string {
 }
 
 export function a8lLabel(run: RunSummary): string {
-  const value = run.metrics?.a8l
+  const value = run.metrics?.a8l as any
   if (!value || value.status === 'not_applicable' || !value.applicable) return '不适用'
   if (value.status === 'not_integrated') return 'W2 接入'
+  if (value.numerator !== undefined && value.denominator !== undefined) {
+    return `${value.numerator}/${value.denominator}`
+  }
   return value.status
 }
 

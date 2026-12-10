@@ -33,15 +33,15 @@ onMounted(async () => {
         <span class="brand-mark">br</span>
         <div>
           <strong>bili-radar</strong>
-          <small>研究工作台 · W1</small>
+          <small>研究工作台 · W2</small>
         </div>
       </div>
       <nav>
         <RouterLink to="/" class="nav-link">研究任务</RouterLink>
       </nav>
       <div class="sidebar-note">
-        <span class="dot green"></span> 只读模式
-        <p>浏览历史运行，不会写入源运行目录。</p>
+        <span class="dot green"></span> 本地研究
+        <p>复核写入 data/gui，不修改源运行目录。</p>
       </div>
     </aside>
     <main class="main">

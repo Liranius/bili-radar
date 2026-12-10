@@ -1,0 +1,122 @@
+# Web GUI W2：文稿、证据、音频定位、人工复核与 A8-L
+
+> 状态：**开发实现完成，待 W2 复审**。W2 不写 `data/runs`；复核、校订和 A8-L 派生结果只写 `data/gui/<run_id>/`。
+
+## 1. 实现范围
+
+- 视频文稿分 P、时间戳、点击定位音频；
+- 本地 m4a 音频播放，支持 HTTP Range；
+- 证据列表与 E-ID 回查；
+- 语言分类 L/N/M/U、抽听窗口、语言区间、判断依据；
+- 质量复核：文稿时间戳、pass/fail/pending、人工校订；
+- 复核 revision 追加、If-Match 并发保护、审计事件；
+- 音频/文稿 SHA-256 指纹，指纹变化自动标 stale；
+- A8/A8-L 指标计算：M4 复现 4/5=80%；
+- M4 归档从本机 data/private-acceptance/M4-20261205 导入：`M4-P1-review.json` + `M4-A8-L-recalculation.json` → overlay；
+- 复核中心页面、RunView 指标、ReportView 指标、CLI `metrics`。
+
+## 2. Overlay
+
+```text
+data/gui/<run_id>/
+  reviews/
+    language/<bvid>.json
+    transcript/<bvid>.json
+    events.jsonl
+  a8l.json          # 可选派生快照；接口实时计算为准
+```
+
+复核文件保存 `revisions[]`，当前指针为最后一条；写入使用临时文件原子替换。正式运行目录、分析、报告、验收表保持只读。
+
+## 3. API
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/runs/{run_id}/videos/{bvid}/transcript?page=1` | 分 P 文稿、时间戳 |
+| GET | `/api/runs/{run_id}/videos/{bvid}/evidence` | E-ID/证据 |
+| GET | `/api/runs/{run_id}/videos/{bvid}/audio?page=1` | m4a，支持 Range |
+| GET | `/api/runs/{run_id}/reviews` | 复核列表 + A8-L |
+| GET | `/api/runs/{run_id}/reviews/{kind}/{bvid}` | revision 历史 |
+| PUT | `/api/runs/{run_id}/reviews/language/{bvid}` | 语言分类；`If-Match` revision |
+| PUT | `/api/runs/{run_id}/reviews/transcript/{bvid}` | 质量复核/校订（`/quality/{bvid}` 为兼容别名） |
+| POST | `/api/runs/{run_id}/reviews/import` | 导入 M4 归档 |
+| GET | `/api/runs/{run_id}/metrics/a8l` | A8-L 计算 |
+| POST | `/api/index/rebuild` | 重建索引 |
+
+写入均要求本地 token；`If-Match` 不匹配返回 409。
+
+## 4. A8-L 契约
+
+- 仅全站排行榜 `rid=0` 适用；关键词、分区榜 `not_applicable`；
+- 分母：已有 L/M 分类且未被移出；
+- 分子：A8 达标 + 质量 pass + 指纹未 stale；
+- U 存在 → `in_progress`；分母 0 → `no_language_samples`；分母 <5 → `sample_insufficient`；
+- 阈值 70%，最低样本 5；
+- 指纹变化 → `stale`，旧复核保留历史但不计分子。
+
+M4 导入后：
+
+```text
+status=pass
+A8=4/10
+A8-L=4/5=80%
+L=4 M=1 N=5 U=0
+rank4 179 字：分母保留、分子不计
+rank8：两处人工校订可回查
+```
+
+## 5. 启动与 CLI
+
+```bash
+python -m pip install -e '.[web]'
+bili-radar web                 # 默认 data/gui 作为 overlay
+bili-radar web --gui-dir data/gui
+```
+
+`bili-radar web` 默认监听 `127.0.0.1:8765`，从终端输出带 token 的 URL 打开。
+
+```bash
+bili-radar metrics --run-dir <run_dir> --gui-dir data/gui
+```
+
+输出 JSON A8-L；M4 应为 `numerator=4, denominator=5, status=pass`。
+
+## 6. 验证
+
+- W2 API：文稿/证据/音频 Range、复核写入/CAS、M4 导入、A8-L、指纹 stale；
+- Playwright：复核中心、质量复核、rank8 校订、音频/文稿定位、路由切换；
+- 源运行哈希前后一致；
+- 全量 pytest：**265 passed, 1 skipped**（W2 实现时点）；
+- 唯一 skip：Windows 单文件符号链接权限限制。
+
+工作台归档截图仅保存在本机。
+
+## 7. 已执行验证
+
+- `tests/test_web_w2.py`：
+  - `test_transcript_evidence_and_audio_range`
+  - `test_review_overlay_write_cas_and_a8l_import`
+  - `test_review_fingerprint_stale`
+  - `test_review_stale_after_transcript_change_in_copy`
+- `bili-radar metrics` CLI 与 API 均验证 4/5。
+- M4 导入：`10` 条语言分类、`5` 条质量复核；A8-L `4/5=80%`，`L=4/M=1/N=5/U=0`。
+逐字抽听记录仅供本地复核。
+- CLI/API 一致性：`bili-radar metrics` 与 `/api/runs/<id>/metrics/a8l` 均为 `4/5 pass`。
+- Playwright：复核中心、质量复核、rank8、音频/文稿定位、路由切换、报告 A8-L。
+- 全套 pytest：**265 passed, 1 skipped**；
+- 两份真实运行副本 357 个文件：API 文稿/证据/音频/A8-L/复核访问前后哈希与 mtime 一致；
+- 三份 M4/AI/旧归档源数据未被 overlay 写入。
+
+## 8. W2 验收待确认
+
+- W2-A1 文稿/证据/音频；
+- W2-A2 语言分类与质量复核；
+- W2-A3 revision/CAS/审计；
+- W2-A4 指纹 stale；
+- W2-A5 M4 A8-L 4/5 与 L/M/N/U；
+- W2-A6 rank8 两处校订；
+- W2-A7 CLI/GUI/RunView/ReportView 一致；
+- W2-A8 源运行只读、overlay 可重建；
+- W2-A9 浏览器回归。
+
+W2 不包含 W3 新建任务/后台队列；不包含 W4 Agent 交接与报告生成。

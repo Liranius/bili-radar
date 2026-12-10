@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from datetime import datetime
@@ -119,6 +120,12 @@ def build_parser() -> argparse.ArgumentParser:
     transcribe.add_argument("--drop-audio", action="store_true", help="转写后删除音频文件")
     _add_client_args(transcribe)
 
+    metrics = sub.add_parser("metrics", help="输出 A8/A8-L 指标（JSON）")
+    metrics.add_argument("--run-dir", default="latest", help="运行目录或 latest（默认 latest）")
+    metrics.add_argument("--runs-dir", default="data/runs", help="运行目录根（默认 data/runs）")
+    metrics.add_argument("--gui-dir", default="data/gui", help="复核 overlay 根（默认 data/gui）")
+    metrics.add_argument("--quiet", action="store_true", help="不输出进度")
+
     report = sub.add_parser("report", help="聚合已通过校验的分析，输出 Markdown/CSV/JSONL")
     report.add_argument("--run-dir", default="latest", help="运行目录或 latest（默认 latest）")
     report.add_argument("--runs-dir", default="data/runs", help="运行目录根（默认 data/runs）")
@@ -130,6 +137,7 @@ def build_parser() -> argparse.ArgumentParser:
     web.add_argument("--port", type=int, default=8765, help="端口（默认 8765）")
     web.add_argument("--runs-dir", default="data/runs", help="运行目录根")
     web.add_argument("--state-dir", default="state", help="限额/索引目录")
+    web.add_argument("--gui-dir", default="data/gui", help="复核 overlay 目录（默认 data/gui）")
     web.add_argument("--static-dir", default=None, help="前端 dist 目录")
     web.add_argument("--token", default=None, help="测试用固定令牌")
     web.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
@@ -615,7 +623,7 @@ def _run_web(args: argparse.Namespace) -> int:
         print(f"前端构建不存在：{static_dir}\n请先执行：cd frontend && npm install && npm run build", file=sys.stderr)
         return 2
     app = create_app(runs_dir=Path(args.runs_dir), state_dir=Path(args.state_dir),
-                     static_dir=static_dir, token=args.token)
+                     static_dir=static_dir, token=args.token, gui_dir=Path(args.gui_dir))
     token = app.state.token
     url = f"http://{args.host}:{args.port}/?token={token}"
     if not args.quiet:
@@ -626,6 +634,18 @@ def _run_web(args: argparse.Namespace) -> int:
         import webbrowser
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+    return 0
+
+
+def _run_metrics(args: argparse.Namespace) -> int:
+    from .metrics.a8l import compute
+    from .reviews import ReviewStore
+    from .web.read import video_rows
+
+    run = Run.resolve(args.run_dir, args.runs_dir)
+    store = ReviewStore(Path(args.gui_dir))
+    result = compute(run, store, video_rows(run.path.name, run.path))
+    print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -672,6 +692,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_analyze(args)
     if args.command == "transcribe":
         return _run_transcribe(args)
+    if args.command == "metrics":
+        return _run_metrics(args)
     if args.command == "report":
         return _run_report(args)
     parser.error("未知命令")

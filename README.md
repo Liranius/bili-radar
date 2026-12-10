@@ -15,6 +15,21 @@ bili-radar web
 
 W1 只读浏览历史运行、视频、文稿证据和报告，不会写入运行目录；A8-L 为 W2 接入。安装、页面和前端开发见 [docs/WEB-GUI-W1.md](docs/WEB-GUI-W1.md)。
 
+
+
+## Web GUI W2（文稿 / 复核 / A8-L）
+
+W2 在 W1 只读工作台上增加本地音频、分 P 文稿定位、证据回查、语言/质量复核和 A8-L 计算。复核数据写入 `data/gui/<run_id>/`，不修改运行目录。
+
+```bash
+bili-radar web
+# 在运行详情打开“复核中心”
+# M4 归档可点击“导入 M4 归档”，复现 A8-L 4/5
+bili-radar metrics --run-dir <run_dir> --gui-dir data/gui
+```
+
+详细说明见 [docs/WEB-GUI-W2.md](docs/WEB-GUI-W2.md)。
+
 ## 快速开始
 
 ```bash

@@ -84,8 +84,8 @@ def _snapshot(path: Path) -> dict[str, tuple[str, int]]:
 
 
 def _client(tmp: Path) -> TestClient:
-    app = create_app(runs_dir=tmp / "runs", state_dir=tmp / "state", token="test-token",
-                     test_mode=True)
+    app = create_app(runs_dir=tmp / "runs", state_dir=tmp / "state", gui_dir=tmp / "gui",
+                     token="test-token", test_mode=True)
     client = TestClient(app)
     response = client.get("/api/session?token=test-token")
     assert response.status_code == 200
@@ -98,7 +98,7 @@ def test_auth_and_readonly_api():
     try:
         run = _make_run(tmp)
         before = _snapshot(run)
-        app = create_app(runs_dir=tmp / "runs", state_dir=tmp / "state",
+        app = create_app(runs_dir=tmp / "runs", state_dir=tmp / "state", gui_dir=tmp / "gui",
                          token="test-token", test_mode=True)
         client = TestClient(app)
         assert client.get("/api/runs").status_code == 401
@@ -157,7 +157,7 @@ def test_index_rebuild_and_budget_readonly():
     shutil.rmtree(tmp, ignore_errors=True)
     try:
         _make_run(tmp)
-        app = create_app(runs_dir=tmp / "runs", state_dir=tmp / "state",
+        app = create_app(runs_dir=tmp / "runs", state_dir=tmp / "state", gui_dir=tmp / "gui",
                          token="test-token", test_mode=True)
         client = TestClient(app)
         client.get("/api/session?token=test-token")
@@ -186,7 +186,7 @@ def test_real_runs_metrics_and_readonly():
     try:
         before_m4 = _snapshot(m4)
         before_ai = _snapshot(ai)
-        app = create_app(runs_dir=real_root, state_dir=tmp / "state",
+        app = create_app(runs_dir=real_root, state_dir=tmp / "state", gui_dir=tmp / "gui",
                          token="test-token", test_mode=True)
         client = TestClient(app)
         assert client.get("/api/session?token=test-token").status_code == 200

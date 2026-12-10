@@ -13,14 +13,19 @@ import json
 import secrets
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import Body, FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from .index import RunIndex
 from .read import (acceptance_status, budget_summary, report_status,
                    run_summary, video_detail, video_rows)
 from .safe import BVID_RE, UnsafeRunPath
+from ..asr import transcript_state
+from ..metrics.a8l import compute as compute_a8l
+from ..reviews import ReviewConflict, ReviewError, ReviewStore, audio_path
+from ..review_import import import_m4
+from ..run import Run
 
 ROOT = Path(__file__).resolve().parents[2]
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
@@ -39,9 +44,10 @@ def _read_token(path: Path) -> str:
 
 def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
                static_dir: Path | None = None, token: str | None = None,
-               test_mode: bool = False) -> FastAPI:
+               test_mode: bool = False, gui_dir: Path | None = None) -> FastAPI:
     runs_dir = Path(runs_dir) if runs_dir else ROOT / "data" / "runs"
     state_dir = Path(state_dir) if state_dir else ROOT / "state"
+    gui_dir = Path(gui_dir) if gui_dir else ROOT / "data" / "gui"
     static_dir = Path(static_dir) if static_dir else ROOT / "bili_radar" / "web" / "static"
     token = token or _read_token(state_dir / "web-token")
     index = RunIndex(runs_dir, state_dir / "gui.sqlite")
@@ -51,11 +57,24 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
     app.state.token = token
     app.state.runs_dir = runs_dir
     app.state.state_dir = state_dir
+    app.state.gui_dir = gui_dir
+    reviews = ReviewStore(gui_dir)
+    app.state.reviews = reviews
 
     @app.exception_handler(UnsafeRunPath)
     async def _unsafe_path(request: Request, exc: UnsafeRunPath):
         return JSONResponse({"error": {"code": "unsafe_path", "message": str(exc)}},
                             status_code=403)
+
+    @app.exception_handler(ReviewError)
+    async def _review_error(request: Request, exc: ReviewError):
+        return JSONResponse({"error": {"code": "review_invalid", "message": str(exc)}},
+                            status_code=400)
+
+    @app.exception_handler(ReviewConflict)
+    async def _review_conflict(request: Request, exc: ReviewConflict):
+        return JSONResponse({"error": {"code": "review_conflict", "message": str(exc)}},
+                            status_code=409)
 
     def check_host(request: Request) -> None:
         host = (request.headers.get("host") or "").split(":")[0].strip("[]").lower()
@@ -130,6 +149,16 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
                             samesite="strict", path="/")
         return {"ok": True, "readonly": True}
 
+    def attach_a8l(run_id: str, path: Path, summary: dict) -> None:
+        overlay = gui_dir / run_id / "reviews"
+        if not overlay.exists():
+            return
+        try:
+            summary.setdefault("metrics", {})["a8l"] = compute_a8l(
+                Run(path), reviews, video_rows(run_id, path))
+        except Exception:
+            return
+
     @app.get("/api/runs")
     def list_runs(limit: int = 100, offset: int = 0) -> dict:
         runs = []
@@ -137,7 +166,9 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
             path = index.path_for(item["run_id"])
             if path is not None:
                 try:
-                    runs.append(run_summary(item["run_id"], path))
+                    summary = run_summary(item["run_id"], path)
+                    attach_a8l(item["run_id"], path, summary)
+                    runs.append(summary)
                     continue
                 except Exception:
                     pass
@@ -155,7 +186,9 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
     @app.get("/api/runs/{run_id}")
     def get_run(run_id: str) -> dict:
         path = resolve(run_id)
-        return run_summary(run_id, path)
+        summary = run_summary(run_id, path)
+        attach_a8l(run_id, path, summary)
+        return summary
 
     @app.get("/api/runs/{run_id}/videos")
     def get_videos(run_id: str, filter: str = "all", q: str = "") -> dict:
@@ -179,6 +212,21 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
         detail = video_detail(run_id, path, bvid)
         if detail is None:
             raise HTTPException(status_code=404, detail="视频不存在")
+        language = reviews.latest(run_id, "language", bvid)
+        quality = reviews.latest(run_id, "transcript", bvid)
+        detail["review"] = {
+            "language": language, "quality": quality,
+            "language_stale": bool(language and reviews._is_stale(path, language)),
+            "quality_stale": bool(quality and reviews._is_stale(path, quality)),
+            "status": "done" if language and (quality or language.get("classification") in ("N", "U")) else "pending",
+        }
+        pages = []
+        for page in detail.get("transcript", {}).get("pages") or []:
+            number = int(page.get("page") or 1)
+            if (path / "audio" / f"{bvid}-p{number}.m4a").is_file():
+                pages.append({"page": number,
+                              "url": f"/api/runs/{run_id}/videos/{bvid}/audio?page={number}"})
+        detail["audio"] = {"pages": pages}
         return detail
 
     @app.get("/api/runs/{run_id}/covers/{bvid}")
@@ -188,6 +236,134 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
             raise HTTPException(status_code=400, detail="非法 BV")
         cover = safe_file(path, "covers", f"{bvid}.jpg")
         return FileResponse(cover, media_type="image/jpeg")
+
+    @app.get("/api/runs/{run_id}/videos/{bvid}/transcript")
+    def get_transcript(run_id: str, bvid: str, page: int = 1) -> dict:
+        path = resolve(run_id)
+        if not BVID_RE.match(bvid):
+            raise HTTPException(status_code=404, detail="视频不存在")
+        transcript = Run(path).read_json(f"transcripts/{bvid}.json", {}) or {}
+        if not transcript:
+            raise HTTPException(status_code=404, detail="文稿尚未生成")
+        segments = []
+        for segment in transcript.get("segments") or []:
+            if int(segment.get("page") or 1) != page:
+                continue
+            segments.append({
+                "page": int(segment.get("page") or 1),
+                "start": float(segment.get("start") or 0),
+                "end": float(segment.get("end") or 0),
+                "text": str(segment.get("text") or ""),
+                "avg_logprob": segment.get("avg_logprob"),
+                "no_speech_prob": segment.get("no_speech_prob"),
+            })
+        pages = [dict(item) for item in transcript.get("pages") or []]
+        return {"run_id": run_id, "bvid": bvid, "page": page,
+                "state": transcript_state(transcript), "pages": pages,
+                "segments": segments, "source": transcript.get("source"),
+                "reason": transcript.get("reason")}
+
+    @app.get("/api/runs/{run_id}/videos/{bvid}/evidence")
+    def get_evidence(run_id: str, bvid: str) -> dict:
+        path = resolve(run_id)
+        if not BVID_RE.match(bvid):
+            raise HTTPException(status_code=404, detail="视频不存在")
+        evidence = Run(path).read_json(f"evidence/{bvid}.json", {}) or {}
+        return {"run_id": run_id, "bvid": bvid, "items": evidence.get("items") or []}
+
+    @app.get("/api/runs/{run_id}/videos/{bvid}/audio")
+    def get_audio(run_id: str, bvid: str, page: int = 1, request: Request = None):
+        path = resolve(run_id)
+        if not BVID_RE.match(bvid):
+            raise HTTPException(status_code=404, detail="视频不存在")
+        file = audio_path(path, bvid, max(1, page))
+        if file is None:
+            raise HTTPException(status_code=404, detail="音频尚未生成")
+        size = file.stat().st_size
+        range_header = request.headers.get("range") if request else None
+        if not range_header:
+            return FileResponse(file, media_type="audio/mp4", filename=file.name)
+        try:
+            unit, raw = range_header.split("=", 1)
+            start_s, end_s = raw.split("-", 1)
+            start = int(start_s or 0)
+            end = min(int(end_s) if end_s else size - 1, size - 1)
+        except (ValueError, AttributeError):
+            raise HTTPException(status_code=416, detail="Range 格式错误") from None
+        if start < 0 or start > end or start >= size:
+            raise HTTPException(status_code=416, detail="Range 超出文件")
+        length = end - start + 1
+
+        def chunks():
+            with file.open("rb") as handle:
+                handle.seek(start)
+                remaining = length
+                while remaining > 0:
+                    data = handle.read(min(64 * 1024, remaining))
+                    if not data:
+                        break
+                    remaining -= len(data)
+                    yield data
+
+        return StreamingResponse(chunks(), status_code=206, media_type="audio/mp4",
+                                 headers={"Content-Range": f"bytes {start}-{end}/{size}",
+                                          "Accept-Ranges": "bytes",
+                                          "Content-Length": str(length)})
+
+    @app.get("/api/runs/{run_id}/reviews")
+    def list_reviews(run_id: str) -> dict:
+        path = resolve(run_id)
+        rows = video_rows(run_id, path)
+        review_rows = reviews.summary(run_id, path, rows)
+        return {"run_id": run_id, "reviews": review_rows,
+                "a8l": compute_a8l(Run(path), reviews, rows)}
+
+    @app.get("/api/runs/{run_id}/reviews/{kind}/{bvid}")
+    def get_review(run_id: str, kind: str, bvid: str) -> dict:
+        resolve(run_id)
+        kind = "transcript" if kind == "quality" else kind
+        if kind not in ("language", "transcript"):
+            raise HTTPException(status_code=404, detail="复核类型不存在")
+        return {"run_id": run_id, "bvid": bvid, "kind": kind,
+                "revisions": reviews.revisions(run_id, kind, bvid)}
+
+    def review_write(run_id: str, kind: str, bvid: str, payload: dict, request: Request) -> dict:
+        path = resolve(run_id)
+        header = request.headers.get("if-match")
+        if header is None:
+            raise HTTPException(status_code=428, detail="写复核必须提供 If-Match revision")
+        try:
+            expected = int(header.strip('"'))
+        except ValueError:
+            raise HTTPException(status_code=400, detail="If-Match 必须是 revision") from None
+        record = reviews.append(run_id, path, kind, bvid, payload, expected_revision=expected)
+        rows = video_rows(run_id, path)
+        return {"record": record, "a8l": compute_a8l(Run(path), reviews, rows)}
+
+    @app.put("/api/runs/{run_id}/reviews/language/{bvid}")
+    def put_language(run_id: str, bvid: str, request: Request, payload: dict = Body(...)) -> dict:
+        return review_write(run_id, "language", bvid, payload, request)
+
+    @app.put("/api/runs/{run_id}/reviews/transcript/{bvid}")
+    @app.put("/api/runs/{run_id}/reviews/quality/{bvid}")
+    def put_transcript(run_id: str, bvid: str, request: Request, payload: dict = Body(...)) -> dict:
+        return review_write(run_id, "transcript", bvid, payload, request)
+
+    @app.post("/api/runs/{run_id}/reviews/import")
+    def import_reviews(run_id: str) -> dict:
+        path = resolve(run_id)
+        try:
+            result = import_m4(Run(path), reviews)
+        except FileNotFoundError:
+            raise HTTPException(status_code=404, detail="M4 归档不存在") from None
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        return {"run_id": run_id, "imported": result}
+
+    @app.get("/api/runs/{run_id}/metrics/a8l")
+    def metrics_a8l(run_id: str) -> dict:
+        path = resolve(run_id)
+        return compute_a8l(Run(path), reviews, video_rows(run_id, path))
 
     @app.get("/api/runs/{run_id}/report")
     def get_report(run_id: str) -> dict:

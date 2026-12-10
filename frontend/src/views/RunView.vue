@@ -6,6 +6,7 @@ import { a8lLabel, api, fmtDuration, fmtNumber, type RunSummary, type VideoRow }
 const route = useRoute()
 const run = ref<RunSummary | null>(null)
 const videos = ref<VideoRow[]>([])
+const a8l = ref<any>(null)
 const loading = ref(true)
 const error = ref('')
 const filter = ref('all')
@@ -34,13 +35,15 @@ async function load() {
   run.value = null
   videos.value = []
   try {
-    const [r, v] = await Promise.all([
+    const [r, v, metrics] = await Promise.all([
       api<RunSummary>(`/api/runs/${target}`),
       api<{ videos: VideoRow[] }>(`/api/runs/${target}/videos`),
+      api<any>(`/api/runs/${target}/metrics/a8l`),
     ])
     if (seq !== requestSeq) return
     run.value = r
     videos.value = v.videos
+    a8l.value = metrics
   } catch (e) {
     if (seq === requestSeq) error.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -75,6 +78,7 @@ const coverageText = computed(() => {
           <p class="muted mono">{{ run.run_id }}</p>
         </div>
         <div class="actions">
+          <RouterLink class="btn ghost" :to="`/runs/${runId}/reviews`">复核中心</RouterLink>
           <RouterLink v-if="run.report_valid" class="btn" :to="`/runs/${runId}/report`">查看报告</RouterLink>
           <span v-else-if="run.has_report" class="pill warn">报告过期，等待重新生成</span>
           <button class="btn ghost" @click="load">刷新</button>
@@ -94,7 +98,7 @@ const coverageText = computed(() => {
         <div class="metric"><span>A3 结构</span><strong>{{ run.metrics.a3 }}/{{ run.metrics.a3_total }}</strong><small v-if="run.metrics.a3_total === 0">暂无可判定结果</small></div>
         <div class="metric"><span>A4 证据</span><strong>{{ run.metrics.a4 }}/{{ run.metrics.videos }}</strong></div>
         <div class="metric"><span>A8 文稿</span><strong>{{ run.metrics.a8 }}/{{ run.metrics.videos }}</strong></div>
-        <div class="metric hint"><span>A8-L</span><strong>{{ run ? a8lLabel(run) : "—" }}</strong></div>
+        <div class="metric hint"><span>A8-L</span><strong v-if="a8l">{{ a8l.numerator }}/{{ a8l.denominator }}</strong><strong v-else>{{ run ? a8lLabel(run) : "—" }}</strong><small v-if="a8l?.status">{{ a8l.status }}</small></div>
       </section>
 
       <section class="section">

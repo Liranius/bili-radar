@@ -37,6 +37,23 @@ const structure = computed(() => detail.value?.analysis?.structure || [])
 const segments = computed(() => detail.value?.transcript?.segments || [])
 const evidence = computed(() => detail.value?.evidence || [])
 const hasAudio = computed(() => !(detail.value?.degraded || []).includes('audio'))
+const audio = ref<HTMLAudioElement | null>(null)
+const currentTime = ref(0)
+const audioUrl = computed(() => detail.value?.audio?.pages?.[0]?.url || '')
+
+function seek(start: number) {
+  if (!audio.value) return
+  audio.value.currentTime = Math.max(0, Number(start) || 0)
+  audio.value.play().catch(() => undefined)
+}
+
+function onTime() {
+  if (audio.value) currentTime.value = audio.value.currentTime
+}
+
+function isActive(seg: any) {
+  return currentTime.value >= Number(seg.start) && currentTime.value < Number(seg.end)
+}
 </script>
 
 <template>
@@ -65,12 +82,10 @@ const hasAudio = computed(() => !(detail.value?.degraded || []).includes('audio'
             <img v-if="detail.video.cover_url" :src="detail.video.cover_url" alt="" />
             <div v-else class="cover placeholder">无封面</div>
           </div>
-          <div class="audio-placeholder">
-            <span>▶</span>
-            <div>
-              <strong>{{ hasAudio ? '音频将在 W2 接入' : '无本地音频' }}</strong>
-              <small>{{ hasAudio ? 'W1 仅展示文稿时间戳；播放与波形由 W2 实现。' : '该视频没有可播放的本地音频。' }}</small>
-            </div>
+          <div class="audio-player">
+            <audio v-if="audioUrl" ref="audio" :src="audioUrl" controls @timeupdate="onTime"></audio>
+            <div v-else class="audio-placeholder"><span>▶</span><div><strong>{{ hasAudio ? '无本地音频' : '无本地音频' }}</strong><small>可继续浏览文稿与证据。</small></div></div>
+            <small v-if="audioUrl" class="muted">当前位置 {{ Math.floor(currentTime) }}s · 点击文稿行可定位</small>
           </div>
           <div class="tabs">
             <button :class="{ active: activeTab === 'analysis' }" @click="activeTab = 'analysis'">分析</button>
@@ -80,15 +95,15 @@ const hasAudio = computed(() => !(detail.value?.degraded || []).includes('audio'
 
           <div v-if="activeTab === 'transcript'" class="transcript-list">
             <div v-if="!segments.length" class="state empty">无可用文稿。</div>
-            <div v-for="(seg, i) in segments" :key="i" class="transcript-row">
-              <span class="time">{{ seg.start }}–{{ seg.end }}s</span>
+            <button v-for="(seg, i) in segments" :key="i" class="transcript-row" :class="{ active: isActive(seg) }" @click="seek(Number(seg.start))">
+              <span class="time">P{{ seg.page || 1 }} · {{ seg.start }}–{{ seg.end }}s</span>
               <p>{{ seg.text }}</p>
-            </div>
+            </button>
           </div>
           <div v-else-if="activeTab === 'evidence'" class="evidence-list">
             <div v-if="!evidence.length" class="state empty">无证据记录。</div>
-            <article v-for="ev in evidence" :key="ev.id" class="evidence-item">
-              <div><code>{{ ev.id }}</code><span class="pill">{{ ev.source }}</span></div>
+            <article v-for="ev in evidence" :key="ev.id" class="evidence-item clickable" @click="seek(Number(ev.start_s ?? ev.time_anchor?.start_s ?? 0))">
+              <div><code>{{ ev.id }}</code><span class="pill">{{ ev.source }}</span><small v-if="ev.start_s !== undefined" class="muted">P{{ ev.page || 1 }} · {{ ev.start_s }}s</small></div>
               <p>{{ ev.sent_text }}</p>
               <small v-if="ev.original_text && ev.original_text !== ev.sent_text">本地原文：{{ ev.original_text }}</small>
             </article>
@@ -104,7 +119,7 @@ const hasAudio = computed(() => !(detail.value?.degraded || []).includes('audio'
               <div class="claim-meta"><span class="pill">{{ claim.claim_type }}</span><code>{{ claim.evidence_id }}</code><span v-if="claim.verification === 'verified'" class="ok">已回查</span></div>
               <blockquote>{{ claim.quote }}</blockquote>
               <p class="muted">{{ claim.why }}</p>
-              <div v-if="claim.time_anchor" class="muted">P{{ claim.time_anchor.page }} · {{ claim.time_anchor.start_s }}–{{ claim.time_anchor.end_s }}s</div>
+              <button v-if="claim.time_anchor" class="anchor-link" @click="seek(Number(claim.time_anchor.start_s))">定位 P{{ claim.time_anchor.page }} · {{ claim.time_anchor.start_s }}–{{ claim.time_anchor.end_s }}s</button>
             </article>
           </div>
         </section>
@@ -130,8 +145,12 @@ const hasAudio = computed(() => !(detail.value?.degraded || []).includes('audio'
           <div v-else class="muted small">该视频没有可靠结构块。</div>
           <div class="divider"></div>
           <h3>人工复核</h3>
-          <p class="muted small">W2 接入语言分类、听辨和质量复核；W1 仅显示占位。</p>
-          <button class="btn ghost full" disabled>W2 打开复核</button>
+          <p class="muted small" v-if="detail.review?.language">
+            分类 {{ detail.review.language.classification || '—' }} · 质量 {{ detail.review.quality?.status || '待复核' }}
+            <span v-if="detail.review.language_stale || detail.review.quality_stale"> · 复核已过期</span>
+          </p>
+          <p class="muted small" v-else>尚未进行语言分类与质量复核。</p>
+          <RouterLink class="btn full" :to="`/runs/${runId}/reviews/${bvid}`">打开复核中心</RouterLink>
         </aside>
       </div>
     </template>

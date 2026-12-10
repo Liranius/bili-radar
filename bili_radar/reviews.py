@@ -1,0 +1,214 @@
+"""人工复核 overlay：数据/gui/<run_id>/reviews。
+
+正式运行目录只读；复核、校订、A8-L 派生结果全部写入 overlay。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import threading
+import time
+from pathlib import Path
+
+from .asr import now_iso
+from .web.safe import BVID_RE, UnsafeRunPath, ensure_safe_run
+
+REVIEW_KINDS = {"language": "language", "transcript": "transcript"}
+CLASSIFICATIONS = {"L", "N", "M", "U"}
+QUALITY_STATUS = {"pass", "fail", "pending"}
+RUN_ID_RE = re.compile(r"^[^/\\\x00]+$")
+_LOCK = threading.RLock()
+
+
+class ReviewError(ValueError):
+    pass
+
+
+class ReviewConflict(RuntimeError):
+    pass
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def audio_path(run_path: Path, bvid: str, page: int = 1) -> Path | None:
+    candidate = run_path / "audio" / f"{bvid}-p{page}.m4a"
+    if not candidate.is_file():
+        return None
+    try:
+        candidate.resolve().relative_to(run_path.resolve())
+    except ValueError:
+        raise UnsafeRunPath("音频路径越界") from None
+    return candidate
+
+
+def transcript_fingerprint(run_path: Path, bvid: str) -> str:
+    path = run_path / "transcripts" / f"{bvid}.json"
+    if not path.is_file():
+        return ""
+    try:
+        path.resolve().relative_to(run_path.resolve())
+    except ValueError:
+        raise UnsafeRunPath("文稿路径越界") from None
+    return sha256_file(path)
+
+
+class ReviewStore:
+    def __init__(self, gui_dir: Path) -> None:
+        self.gui_dir = Path(gui_dir)
+        self._hash_cache: dict[Path, tuple[int, int, str]] = {}
+
+    def _run_dir(self, run_id: str) -> Path:
+        if not RUN_ID_RE.match(str(run_id or "")) or run_id in (".", ".."):
+            raise ReviewError("非法运行 ID")
+        root = self.gui_dir.resolve()
+        target = (self.gui_dir / run_id).resolve()
+        try:
+            target.relative_to(root)
+        except ValueError:
+            raise ReviewError("非法运行 ID") from None
+        return target
+
+    def _path(self, run_id: str, kind: str, bvid: str) -> Path:
+        if kind not in REVIEW_KINDS:
+            raise ReviewError("未知复核类型")
+        if not BVID_RE.match(str(bvid or "")):
+            raise ReviewError("非法 BV")
+        return self._run_dir(run_id) / "reviews" / kind / f"{bvid}.json"
+
+    def _load(self, run_id: str, kind: str, bvid: str) -> dict:
+        path = self._path(run_id, kind, bvid)
+        if not path.exists():
+            return {"run_id": run_id, "bvid": bvid, "kind": kind, "revisions": []}
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {"run_id": run_id, "bvid": bvid, "kind": kind, "revisions": []}
+        if isinstance(data, list):
+            data = {"run_id": run_id, "bvid": bvid, "kind": kind, "revisions": data}
+        data.setdefault("revisions", [])
+        return data
+
+    def latest(self, run_id: str, kind: str, bvid: str) -> dict | None:
+        revisions = self._load(run_id, kind, bvid)["revisions"]
+        return revisions[-1] if revisions else None
+
+    def revisions(self, run_id: str, kind: str, bvid: str) -> list[dict]:
+        return list(self._load(run_id, kind, bvid)["revisions"])
+
+    def _fingerprints(self, run_path: Path, bvid: str, page: int) -> dict:
+        result = {"transcript_sha256": transcript_fingerprint(run_path, bvid)}
+        audio = audio_path(run_path, bvid, page)
+        if audio is not None:
+            stat = audio.stat()
+            cached = self._hash_cache.get(audio)
+            if cached and cached[0] == stat.st_mtime_ns and cached[1] == stat.st_size:
+                result["audio_sha256"] = cached[2]
+            else:
+                digest = sha256_file(audio)
+                self._hash_cache[audio] = (stat.st_mtime_ns, stat.st_size, digest)
+                result["audio_sha256"] = digest
+        return result
+
+    def _is_stale(self, run_path: Path, record: dict) -> bool:
+        fingerprints = record.get("fingerprints") or {}
+        current = self._fingerprints(run_path, record["bvid"], int(record.get("page") or 1))
+        for key in ("audio_sha256", "transcript_sha256"):
+            expected = str(fingerprints.get(key) or "")
+            if expected and current.get(key) != expected:
+                return True
+        return False
+
+    def append(self, run_id: str, run_path: Path, kind: str, bvid: str,
+               payload: dict, *, expected_revision: int | None = None) -> dict:
+        ensure_safe_run(run_path)
+        with _LOCK:
+            document = self._load(run_id, kind, bvid)
+            revisions = document["revisions"]
+            latest_revision = int(revisions[-1].get("revision") or 0) if revisions else 0
+            if expected_revision is not None and expected_revision != latest_revision:
+                raise ReviewConflict(f"复核已更新（当前 revision={latest_revision}）")
+            page = max(1, int(payload.get("page") or 1))
+            record = dict(payload)
+            record.update({"run_id": run_id, "bvid": bvid, "kind": kind,
+                           "page": page, "reviewer": str(payload.get("reviewer") or "local-user"),
+                           "reviewed_at": now_iso(), "revision": latest_revision + 1})
+            record["fingerprints"] = self._fingerprints(run_path, bvid, page)
+            self._validate(kind, record)
+            revisions.append(record)
+            document.update({"run_id": run_id, "bvid": bvid, "kind": kind,
+                             "revisions": revisions})
+            path = self._path(run_id, kind, bvid)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n",
+                           encoding="utf-8")
+            os.replace(tmp, path)
+            self._event(run_id, {"type": "review_saved", "kind": kind, "bvid": bvid,
+                                 "revision": record["revision"]})
+            return record
+
+    def _validate(self, kind: str, record: dict) -> None:
+        if kind == "language":
+            if record.get("classification") not in CLASSIFICATIONS:
+                raise ReviewError("分类必须是 L/N/M/U")
+            if record.get("classification") == "M" and not record.get("language_span"):
+                raise ReviewError("M 类必须记录语言区间")
+            windows = record.get("windows")
+            if not isinstance(windows, list) or not windows:
+                raise ReviewError("缺少抽听窗口")
+            for window in windows:
+                if not isinstance(window, dict):
+                    raise ReviewError("抽听窗口格式错误")
+                try:
+                    start, end = float(window["start_s"]), float(window["end_s"])
+                except (KeyError, TypeError, ValueError):
+                    raise ReviewError("抽听窗口时间格式错误") from None
+                if start < 0 or end <= start:
+                    raise ReviewError("抽听窗口时间范围错误")
+        elif kind == "transcript":
+            if record.get("status") not in QUALITY_STATUS:
+                raise ReviewError("质量结论必须是 pass/fail/pending")
+            if record.get("classification") not in {"L", "M"}:
+                raise ReviewError("质量复核仅适用于 L/M")
+            corrections = record.get("corrections") or []
+            if not isinstance(corrections, list):
+                raise ReviewError("校订记录格式错误")
+            for item in corrections:
+                if not isinstance(item, dict) or not item.get("corrected"):
+                    raise ReviewError("校订记录缺少 corrected")
+        else:
+            raise ReviewError("未知复核类型")
+
+    def _event(self, run_id: str, payload: dict) -> None:
+        path = self._run_dir(run_id) / "reviews" / "events.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        record = {"ts": now_iso(), **payload}
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    def summary(self, run_id: str, run_path: Path, videos: list[dict]) -> list[dict]:
+        rows = []
+        for video in videos:
+            bvid = str(video.get("bvid") or "")
+            language = self.latest(run_id, "language", bvid)
+            quality = self.latest(run_id, "transcript", bvid)
+            rows.append({
+                "bvid": bvid, "rank": video.get("rank"), "title": video.get("title") or "",
+                "language": language, "quality": quality,
+                "language_stale": bool(language and self._is_stale(run_path, language)),
+                "quality_stale": bool(quality and self._is_stale(run_path, quality)),
+            })
+        return rows

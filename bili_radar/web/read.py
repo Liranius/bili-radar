@@ -63,14 +63,25 @@ def artifact_status(path: Path, name: str = "report.md") -> tuple[bool, str]:
     if not collect:
         return False, "not_collected"
     accepted = collect.get("accepted_bvids")
-    if isinstance(accepted, list) and not accepted:
-        return False, "empty_batch"
+    current_bvids = {item.name[:-len(".final.md")] for item in jobs}
+    if isinstance(accepted, list):
+        if not accepted:
+            return False, "empty_batch"
+        if any(str(bvid) not in current_bvids for bvid in accepted):
+            return False, "accepted_job_missing"
+    expected_jobs = (manifest.get("stages") or {}).get("analyze_jobs", {}).get("count")
+    if not isinstance(expected_jobs, int):
+        expected_jobs = (Run(path).last_execution("analyze_jobs") or {}).get("count")
+    if isinstance(expected_jobs, int) and expected_jobs != len(jobs):
+        return False, "jobs_count_mismatch"
+    if not isinstance(accepted, list) and not isinstance(expected_jobs, int):
+        return False, "cannot_verify_batch"
     updated = float(collect.get("updated_ts") or 0)
-    latest_job = max(item.stat().st_mtime for item in jobs)
     artifact = path / name
     if not artifact.is_file():
         return False, "missing_artifact"
-    if artifact.stat().st_mtime + 0.001 < max(updated, latest_job):
+    # 旧格式没有内容绑定；任务书集合/数量已核对，恢复同集合不应因复制 mtime 被误判。
+    if updated and artifact.stat().st_mtime + 0.001 < updated:
         return False, f"{name}_older_than_batch"
     return True, "current"
 

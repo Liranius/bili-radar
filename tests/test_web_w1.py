@@ -206,6 +206,10 @@ def test_real_runs_metrics_and_readonly():
         assert ai_data["counts"]["videos"] == 10
         assert ai_data["metrics"]["a8l"]["status"] == "not_applicable"
         assert m4_data["metrics"]["a8l"]["status"] == "not_integrated"
+        assert m4_data["report_valid"] is True and m4_data["acceptance_valid"] is True
+        assert ai_data["report_valid"] is True and ai_data["acceptance_valid"] is True
+        assert client.get(f"/api/runs/{m4.name}/report").status_code == 200
+        assert client.get(f"/api/runs/{ai.name}/report").status_code == 200
         assert _snapshot(m4) == before_m4
         assert _snapshot(ai) == before_ai
     finally:
@@ -285,6 +289,8 @@ def test_stale_report_is_not_served():
         run = _make_run(tmp)
         report = run / "report.md"
         old = time.time() - 60
+        job = run / "analysis" / "jobs" / f"{BV1}.final.md"
+        job.unlink()
         os.utime(report, (old, old))
         client = _client(tmp)
         response = client.get(f"/api/runs/{RUN_ID}/report")
@@ -373,24 +379,23 @@ def test_report_and_acceptance_share_batch_validity():
         assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 200
         assert client.get(f"/api/runs/{RUN_ID}/acceptance").status_code == 200
 
+        job = run / "analysis" / "jobs" / f"{BV1}.final.md"
+        backup = job.read_bytes()
+        job.unlink()
         old = time.time() - 60
         os.utime(run / "report.md", (old, old))
         os.utime(run / "acceptance.csv", (old, old))
         assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 409
         assert client.get(f"/api/runs/{RUN_ID}/acceptance").status_code == 409
 
-        # 重新生成有效产物后恢复
-        now = time.time() + 1
-        for name in ("report.md", "acceptance.csv"):
-            (run / name).write_text("# 新报告\n" if name.endswith(".md") else "bvid\nBV1\n",
-                                    encoding="utf-8")
-            os.utime(run / name, (now, now))
+        # 恢复原任务书集合后恢复
+        job.write_bytes(backup)
         assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 200
         assert client.get(f"/api/runs/{RUN_ID}/acceptance").status_code == 200
 
         # 空任务书批次：即使有报告也不得展示
-        for job in (run / "analysis" / "jobs").glob("*.final.md"):
-            job.unlink()
+        for item in (run / "analysis" / "jobs").glob("*.final.md"):
+            item.unlink()
         assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 409
         assert client.get(f"/api/runs/{RUN_ID}/acceptance").status_code == 409
     finally:
@@ -628,5 +633,90 @@ def test_task_job_set_change_invalidates_and_restore():
         # 按新集合重新生成后恢复
         write_outputs(Run(run), formats={"md", "csv"})
         assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 200
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+def test_legacy_artifact_rejects_missing_accepted_job():
+    tmp = ROOT / "data" / "_test_web_legacy_missing_job"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        run = _make_run(tmp)
+        (run / "acceptance.csv").write_text("bvid,analysis\nBV1,True\nBV2,False\n", encoding="utf-8")
+        assert not (run / "analysis" / "artifact-validity.json").exists()
+        client = _client(tmp)
+        assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 200
+        assert client.get(f"/api/runs/{RUN_ID}/acceptance").status_code == 200
+        job = run / "analysis" / "jobs" / f"{BV1}.final.md"
+        backup = job.read_bytes()
+        job.unlink()
+        assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 409
+        assert client.get(f"/api/runs/{RUN_ID}/acceptance").status_code == 409
+        summary = client.get(f"/api/runs/{RUN_ID}").json()
+        assert summary["counts"]["accepted"] == 0
+        assert summary["report_valid"] is False
+        assert summary["acceptance_valid"] is False
+        rows = client.get(f"/api/runs/{RUN_ID}/videos").json()["videos"]
+        assert len(rows) == 2
+        assert sum(1 for row in rows if row["analysis"]) == 0
+        job.write_bytes(backup)
+        assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 200
+        assert client.get(f"/api/runs/{RUN_ID}/acceptance").status_code == 200
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_legacy_artifact_rejects_replaced_accepted_job():
+    tmp = ROOT / "data" / "_test_web_legacy_replace_job"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        run = _make_run(tmp)
+        (run / "acceptance.csv").write_text("bvid,analysis\nBV1,True\n", encoding="utf-8")
+        client = _client(tmp)
+        job = run / "analysis" / "jobs" / f"{BV1}.final.md"
+        job.rename(run / "analysis" / "jobs" / "BV1000000003.final.md")
+        assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 409
+        assert client.get(f"/api/runs/{RUN_ID}/acceptance").status_code == 409
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _legacy_cli(tmp: Path, run: Path, *args: str) -> None:
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [sys.executable, "-m", "bili_radar", *args, "--run-dir", str(run), "--quiet"],
+        cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_legacy_markdown_only_does_not_validate_old_csv():
+    tmp = ROOT / "data" / "_test_web_legacy_md_only"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        run = _make_run(tmp)
+        (run / "acceptance.csv").write_text("bvid,analysis\nBV1,True\nBV2,False\n", encoding="utf-8")
+        job = run / "analysis" / "jobs" / f"{BV1}.final.md"
+        job.unlink()
+        _legacy_cli(tmp, run, "report", "--format", "md")
+        client = _client(tmp)
+        assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 200
+        assert client.get(f"/api/runs/{RUN_ID}/acceptance").status_code == 409
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_legacy_csv_only_does_not_validate_old_markdown():
+    tmp = ROOT / "data" / "_test_web_legacy_csv_only"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        run = _make_run(tmp)
+        job = run / "analysis" / "jobs" / f"{BV1}.final.md"
+        job.unlink()
+        _legacy_cli(tmp, run, "report", "--format", "csv")
+        client = _client(tmp)
+        assert client.get(f"/api/runs/{RUN_ID}/acceptance").status_code == 200
+        assert client.get(f"/api/runs/{RUN_ID}/report").status_code == 409
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

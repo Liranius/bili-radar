@@ -716,7 +716,8 @@ GUI 的 run summary、video list、video detail 全部复用 `report_analysis._l
 - 新增 `bili_radar/artifacts.py`：CLI 生成 report/acceptance 时写 `analysis/artifact-validity.json`；
 - 每个产物独立记录 batch_id、accepted_bvids、分析文件指纹、产物 SHA-256；
 - GUI 优先按内容/批次校验，旧格式无绑定记录才回退 mtime；
-- report 与 acceptance 独立生成、独立判定。
+- report 与 acceptance 独立生成、独立判定；
+- 旧格式无绑定记录时，核对任务书实际数量、`accepted_bvids` 覆盖、collect 批次及执行记录；数量/集合不一致或无法确认时判为过期，正常历史运行保持兼容。
 
 **P1-2b A3 与 schema**
 

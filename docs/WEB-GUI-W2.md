@@ -107,16 +107,20 @@ bili-radar metrics --run-dir <run_dir> --gui-dir data/gui
 - 两份真实运行副本 357 个文件：API 文稿/证据/音频/A8-L/复核访问前后哈希与 mtime 一致；
 - 三份 M4/AI/旧归档源数据未被 overlay 写入。
 
-## 8. W2 验收待确认
+## 8. W2 验收记录（实现证据，待复审）
 
-- W2-A1 文稿/证据/音频；
-- W2-A2 语言分类与质量复核；
-- W2-A3 revision/CAS/审计；
-- W2-A4 指纹 stale；
-- W2-A5 M4 A8-L 4/5 与 L/M/N/U；
-- W2-A6 rank8 两处校订；
-- W2-A7 CLI/GUI/RunView/ReportView 一致；
-- W2-A8 源运行只读、overlay 可重建；
-- W2-A9 浏览器回归。
+| 编号 | 结果 |
+|---|---|
+| W2-A1 | 文稿/证据/音频 Range API 与视频页；音频 m4a 可播放 |
+| W2-A2 | 语言 L/N/M/U + 质量 pass/fail/pending + 校订；语言分类页不显示 ASR 字符/覆盖率 |
+| W2-A3 | revisions 追加、If-Match 428/409、events.jsonl |
+| W2-A4 | audio/transcript SHA-256；文稿变化后 A8-L `stale` |
+| W2-A5 | M4 导入后 A8-L 4/5=80%，L=4/M=1/N=5/U=0 |
+| W2-A6 | rank8 两处校订可回查 |
+| W2-A7 | CLI `metrics`、API、RunView、ReportView 均为 4/5 |
+| W2-A8 | 运行目录只读；overlay 在 data/gui 可重建 |
+| W2-A9 | Playwright 复核/音频/路由/报告回归通过 |
+
+未完成/待复审：W2 尚未正式签收；W3 新建任务与后台队列未开始。
 
 W2 不包含 W3 新建任务/后台队列；不包含 W4 Agent 交接与报告生成。

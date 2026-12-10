@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from .index import RunIndex
 from .read import (acceptance_status, budget_summary, report_status,
                    run_summary, video_detail, video_rows)
-from .safe import BVID_RE, UnsafeRunPath
+from .safe import BVID_RE, UnsafeRunPath, ensure_safe_run
 from ..asr import transcript_state
 from ..metrics.a8l import compute as compute_a8l
 from ..reviews import ReviewConflict, ReviewError, ReviewStore, audio_path
@@ -240,6 +240,7 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
     @app.get("/api/runs/{run_id}/videos/{bvid}/transcript")
     def get_transcript(run_id: str, bvid: str, page: int = 1) -> dict:
         path = resolve(run_id)
+        ensure_safe_run(path)
         if not BVID_RE.match(bvid):
             raise HTTPException(status_code=404, detail="视频不存在")
         transcript = Run(path).read_json(f"transcripts/{bvid}.json", {}) or {}
@@ -266,6 +267,7 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
     @app.get("/api/runs/{run_id}/videos/{bvid}/evidence")
     def get_evidence(run_id: str, bvid: str) -> dict:
         path = resolve(run_id)
+        ensure_safe_run(path)
         if not BVID_RE.match(bvid):
             raise HTTPException(status_code=404, detail="视频不存在")
         evidence = Run(path).read_json(f"evidence/{bvid}.json", {}) or {}
@@ -274,6 +276,7 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
     @app.get("/api/runs/{run_id}/videos/{bvid}/audio")
     def get_audio(run_id: str, bvid: str, page: int = 1, request: Request = None):
         path = resolve(run_id)
+        ensure_safe_run(path)
         if not BVID_RE.match(bvid):
             raise HTTPException(status_code=404, detail="视频不存在")
         file = audio_path(path, bvid, max(1, page))

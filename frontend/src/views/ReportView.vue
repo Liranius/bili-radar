@@ -105,7 +105,7 @@ const blocks = computed<Block[]>(() => {
         <div class="metric"><span>A3</span><strong>{{ run.metrics.a3 }}/{{ run.metrics.a3_total }}</strong><small v-if="run.metrics.a3_total === 0">暂无可判定结果</small></div>
         <div class="metric"><span>A4</span><strong>{{ run.metrics.a4 }}/{{ run.metrics.videos }}</strong></div>
         <div class="metric"><span>A8</span><strong>{{ run.metrics.a8 }}/{{ run.metrics.videos }}</strong></div>
-        <div class="metric hint"><span>A8-L</span><strong v-if="a8l">{{ a8l.numerator }}/{{ a8l.denominator }}</strong><strong v-else>{{ run ? a8lLabel(run) : "—" }}</strong><small v-if="a8l?.status">{{ a8l.status }}</small></div>
+        <div class="metric hint"><span>A8-L</span><strong v-if="a8l?.applicable">{{ a8l.numerator }}/{{ a8l.denominator }}</strong><strong v-else>{{ a8l ? "不适用" : (run ? a8lLabel(run) : "—") }}</strong><small v-if="a8l?.applicable">{{ a8l.status }}</small></div>
       </section>
       <article class="report-panel">
         <template v-for="(block, i) in blocks" :key="i">

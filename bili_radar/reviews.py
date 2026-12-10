@@ -86,7 +86,15 @@ class ReviewStore:
             raise ReviewError("未知复核类型")
         if not BVID_RE.match(str(bvid or "")):
             raise ReviewError("非法 BV")
-        return self._run_dir(run_id) / "reviews" / kind / f"{bvid}.json"
+        run_dir = self._run_dir(run_id)
+        path = run_dir / "reviews" / kind / f"{bvid}.json"
+        try:
+            path.parent.resolve().relative_to(run_dir)
+            if path.exists():
+                path.resolve().relative_to(run_dir)
+        except ValueError:
+            raise ReviewError("复核路径越界") from None
+        return path
 
     def _load(self, run_id: str, kind: str, bvid: str) -> dict:
         path = self._path(run_id, kind, bvid)
@@ -193,7 +201,12 @@ class ReviewStore:
             raise ReviewError("未知复核类型")
 
     def _event(self, run_id: str, payload: dict) -> None:
-        path = self._run_dir(run_id) / "reviews" / "events.jsonl"
+        run_dir = self._run_dir(run_id)
+        path = run_dir / "reviews" / "events.jsonl"
+        try:
+            path.parent.resolve().relative_to(run_dir)
+        except ValueError:
+            raise ReviewError("复核路径越界") from None
         path.parent.mkdir(parents=True, exist_ok=True)
         record = {"ts": now_iso(), **payload}
         with path.open("a", encoding="utf-8") as handle:

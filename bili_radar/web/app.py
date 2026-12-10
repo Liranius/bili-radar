@@ -159,7 +159,7 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
             return "pending"
         if language.get("classification") in ("N", "U"):
             return "done"
-        if quality:
+        if quality and str(quality.get("classification") or "") == str(language.get("classification")):
             return "done"
         return "language_done"
 

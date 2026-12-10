@@ -45,9 +45,13 @@ def compute(run: Run, store: ReviewStore, videos: list[dict]) -> dict:
         else:
             unreviewed += 1
         counts[classification] += 1
-        quality_status = str((quality or {}).get("status") or "pending")
+        quality_applies = bool(quality and str(quality.get("classification") or "") == classification)
+        quality_status = str((quality or {}).get("status") or "pending") if quality_applies else "pending"
+        if not quality_applies:
+            quality_stale = False
         is_stale = language_stale or quality_stale
-        if is_stale:
+        # N/U 不进入分母；它们的复核过期不应让 A8-L 整体变为 stale。
+        if is_stale and classification in {"L", "M"}:
             stale = True
         in_denominator = applicable and classification in {"L", "M"}
         quality_ok = quality_status == "pass" and not is_stale

@@ -174,3 +174,26 @@ def test_review_stale_after_transcript_change_in_copy():
         assert row["quality_stale"] is True
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+def test_stale_non_language_review_does_not_break_a8l():
+    tmp = ROOT / "data" / "_test_w2_stale_n"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        (tmp / "runs").mkdir(parents=True)
+        target = tmp / "runs" / M4
+        shutil.copytree(ROOT / "data" / "runs" / M4, target)
+        app = create_app(runs_dir=tmp / "runs", state_dir=tmp / "state",
+                         gui_dir=tmp / "gui", token="test-token", test_mode=True)
+        client = TestClient(app)
+        client.get("/api/session?token=test-token")
+        assert client.post(f"/api/runs/{M4}/reviews/import").status_code == 200
+        transcript = target / "transcripts" / (archive_field("m4Video1") + ".json")
+        data = json.loads(transcript.read_text(encoding="utf-8"))
+        data["segments"].append({"page": 1, "start": 1, "end": 2, "text": "N stale"})
+        transcript.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        assert client.get(f"/api/runs/{M4}/metrics/a8l").json()["status"] == "pass"
+        rows = client.get(f"/api/runs/{M4}/reviews").json()["reviews"]
+        row = next(item for item in rows if item["bvid"] == archive_field("m4Video1"))
+        assert row["language_stale"] is True
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

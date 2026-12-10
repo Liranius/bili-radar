@@ -77,6 +77,7 @@ bili-radar web --gui-dir data/gui
 `bili-radar web` 默认监听 `127.0.0.1:8765`，从终端输出带 token 的 URL 打开。
 
 ```bash
+bili-radar reviews import --run-dir <run_dir> --gui-dir data/gui
 bili-radar metrics --run-dir <run_dir> --gui-dir data/gui
 ```
 
@@ -87,7 +88,7 @@ bili-radar metrics --run-dir <run_dir> --gui-dir data/gui
 - W2 API：文稿/证据/音频 Range、复核写入/CAS、M4 导入、A8-L、指纹 stale；
 - Playwright：复核中心、质量复核、rank8 校订、音频/文稿定位、路由切换；
 - 源运行哈希前后一致；
-- 全量 pytest：**268 passed, 1 skipped**（W2 实现时点）；
+- 全量 pytest：**269 passed, 1 skipped**（W2 实现时点）；
 - 唯一 skip：Windows 单文件符号链接权限限制。
 
 工作台归档截图仅保存在本机。
@@ -103,12 +104,13 @@ bili-radar metrics --run-dir <run_dir> --gui-dir data/gui
   - `test_stale_non_language_review_does_not_break_a8l`
   - `test_m4_import_uses_source_audio_fingerprint`
   - `test_quality_review_recalculates_a8l`
+  - `test_cli_reviews_import_m4`
 - `bili-radar metrics` CLI 与 API 均验证 4/5。
 - M4 导入：`10` 条语言分类、`5` 条质量复核；A8-L `4/5=80%`，`L=4/M=1/N=5/U=0`。
 逐字抽听记录仅供本地复核。
 - CLI/API 一致性：`bili-radar metrics` 与 `/api/runs/<id>/metrics/a8l` 均为 `4/5 pass`。
 - Playwright：复核中心、质量复核、rank8、音频/文稿定位、路由切换、报告 A8-L。
-- 全套 pytest：**268 passed, 1 skipped**；
+- 全套 pytest：**269 passed, 1 skipped**；
 - 两份真实运行副本 357 个文件：API 文稿/证据/音频/A8-L/复核访问前后哈希与 mtime 一致；
 - 三份 M4/AI/旧归档源数据未被 overlay 写入。
 

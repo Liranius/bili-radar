@@ -120,6 +120,14 @@ def build_parser() -> argparse.ArgumentParser:
     transcribe.add_argument("--drop-audio", action="store_true", help="转写后删除音频文件")
     _add_client_args(transcribe)
 
+    reviews = sub.add_parser("reviews", help="人工复核 overlay 操作")
+    reviews_sub = reviews.add_subparsers(dest="review_command")
+    review_import = reviews_sub.add_parser("import", help="导入 M4 归档到 data/gui overlay")
+    review_import.add_argument("--run-dir", default="latest", help="运行目录或 latest")
+    review_import.add_argument("--runs-dir", default="data/runs", help="运行目录根")
+    review_import.add_argument("--gui-dir", default="data/gui", help="复核 overlay 根")
+    review_import.add_argument("--quiet", action="store_true", help="不输出进度")
+
     metrics = sub.add_parser("metrics", help="输出 A8/A8-L 指标（JSON）")
     metrics.add_argument("--run-dir", default="latest", help="运行目录或 latest（默认 latest）")
     metrics.add_argument("--runs-dir", default="data/runs", help="运行目录根（默认 data/runs）")
@@ -637,6 +645,22 @@ def _run_web(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_reviews(args: argparse.Namespace) -> int:
+    from .metrics.a8l import compute
+    from .review_import import import_m4
+    from .reviews import ReviewStore
+    from .web.read import video_rows
+
+    run = Run.resolve(args.run_dir, args.runs_dir)
+    store = ReviewStore(Path(args.gui_dir))
+    imported = import_m4(run, store)
+    metrics = compute(run, store, video_rows(run.path.name, run.path))
+    store.write_metrics(run.path.name, metrics)
+    print(json.dumps({"run_id": run.path.name, "imported": imported, "a8l": metrics},
+                     ensure_ascii=False, indent=2))
+    return 0
+
+
 def _run_metrics(args: argparse.Namespace) -> int:
     from .metrics.a8l import compute
     from .reviews import ReviewStore
@@ -692,6 +716,10 @@ def main(argv: list[str] | None = None) -> int:
         return _run_analyze(args)
     if args.command == "transcribe":
         return _run_transcribe(args)
+    if args.command == "reviews":
+        if getattr(args, "review_command", None) != "import":
+            parser.error("reviews 仅支持 import")
+        return _run_reviews(args)
     if args.command == "metrics":
         return _run_metrics(args)
     if args.command == "report":

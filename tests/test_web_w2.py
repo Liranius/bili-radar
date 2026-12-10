@@ -248,3 +248,24 @@ def test_quality_review_recalculates_a8l():
         assert response.json()["a8l"]["numerator"] == 4
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+def test_cli_reviews_import_m4():
+    import subprocess
+    import sys
+
+    tmp = ROOT / "data" / "_test_w2_cli_reviews"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "bili_radar", "reviews", "import",
+             "--run-dir", str(ROOT / "data" / "runs" / M4),
+             "--gui-dir", str(tmp), "--quiet"],
+            cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        assert result.returncode == 0, result.stderr
+        data = json.loads(result.stdout)
+        assert data["imported"] == {"language": 10, "quality": 5, "skipped": 0}
+        assert (data["a8l"]["numerator"], data["a8l"]["denominator"]) == (4, 5)
+        assert (tmp / M4 / "a8l.json").exists()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

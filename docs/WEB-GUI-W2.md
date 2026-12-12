@@ -117,12 +117,16 @@ bili-radar metrics --run-dir <run_dir> --gui-dir data/gui
   - `test_import_clips_and_noop_save_preserves_basis`
   - `test_import_rejects_quality_conflict_before_writing`
   - `test_invalid_reviews_are_rejected_without_mutation`
-- `bili-radar metrics` CLI 与 API 均验证 4/5。
+- `bili-radar metrics` CLI 与 API 均验证 4/5；
+- P2-2：`Range: bytes=-100` 返回末尾 100 字节，`Content-Range` 与长度精确；
+- P2-1：`denominator_detail=5`、`numerator_detail=4`，rank4 在分母、不在分子。
 - M4 导入：`10` 条语言分类、`5` 条质量复核；A8-L `4/5=80%`，`L=4/M=1/N=5/U=0`。
 逐字抽听记录仅供本地复核。
 - CLI/API 一致性：`bili-radar metrics` 与 `/api/runs/<id>/metrics/a8l` 均为 `4/5 pass`。
 - Playwright：复核中心、质量复核、rank8（含第 347 段尾部校订定位）、音频/文稿定位、路由切换、报告 A8-L；
-- Playwright 专项：`w2-audio.mjs`（P1/P2 来源、弹幕 `time_s`、无锚点证据不跳转）、`w2-race.mjs`（乱序响应/保存目标）。
+- Playwright 专项：
+  - `w2-audio.mjs`：P1/P2 来源、弹幕 `time_s`、无锚点证据不跳转；
+  - `w2-race.mjs`：延迟 rank3 后切回 rank8，标题/音频/PUT 目标一致。
 - 全套 pytest：**272 passed, 1 skipped**；
 - 两份真实运行副本 357 个文件：API 文稿/证据/音频/A8-L/复核访问前后哈希与 mtime 一致；
 - 三份 M4/AI/旧归档源数据未被 overlay 写入。

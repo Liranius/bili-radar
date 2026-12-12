@@ -968,7 +968,7 @@ def test_partial_frozen_recovery_clears_stop_but_keeps_partial(monkeypatch):
         run.write_json("videos.json", {"query": query,
                                       "coverage": {"value": "partial", "stop_reason": "budget_exhausted",
                                                    "selected_count": 1},
-                                      "videos": [{"bvid": "BV1partial01", "rank": 1}]})
+                                      "videos": [{"bvid": "BV1624BD3A64", "rank": 1}]})
         run.write_json("discovery/stopped.json", {"reason": "budget_exhausted"})
         before = hashlib.sha256((run.path / "videos.json").read_bytes()).hexdigest()
 
@@ -1002,6 +1002,8 @@ def test_partial_frozen_recovery_clears_stop_but_keeps_partial(monkeypatch):
         assert discover[-1]["success"] is True
         assert discover[-1].get("reused_frozen") is True
         assert final["result"]["status"] == "partial"
+        _prepare_analysis_inputs(run)
+        _run_cli_analysis(run, tmp)
 
         failed_old = app.state.task_store.create(run.path.name, "pipeline", query, "partial-blocked")
         app.state.task_store.update(failed_old["task_id"], status="failed")
@@ -1218,7 +1220,7 @@ def test_discover_cancel_normal_result_recorded_and_resumable(monkeypatch):
             return {"query": {"keyword": options.keyword, "source": "keyword"},
                     "coverage": {"value": "complete", "stop_reason": "natural_end",
                                  "selected_count": 1},
-                    "videos": [{"bvid": "BV1cancelok1", "rank": 1}]}
+                    "videos": [{"bvid": "BV1624BD3A64", "rank": 1}]}
 
         monkeypatch.setattr(task_module, "BiliClient", FakeClient)
         monkeypatch.setattr(task_module, "discover", slow_discover)
@@ -1242,6 +1244,8 @@ def test_discover_cancel_normal_result_recorded_and_resumable(monkeypatch):
         manifest = run.read_json("manifest.json")
         discover = [item for item in manifest["executions"] if item["stage"] == "discover"]
         assert discover[-1]["success"] is True and discover[-1].get("reused_frozen") is True
+        _prepare_analysis_inputs(run)
+        _run_cli_analysis(run, tmp)
         cli = subprocess.run([sys.executable, "-m", "bili_radar", "analyze",
                               "--run-dir", run.path.name, "--runs-dir", str(tmp / "runs"),
                               "--emit-jobs", "--quiet"],
@@ -1394,3 +1398,68 @@ def test_manifest_cleanup_failure_keeps_stop(monkeypatch):
         assert (run.path / "discovery" / "stopped.json").is_file()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+ANALYSIS_BV = "BV1624BD3A64"
+ANALYSIS_TITLE = "视频样本 D3A64"
+
+
+def _prepare_analysis_inputs(run):
+    run.write_json(f"transcripts/{ANALYSIS_BV}.json",
+                   {"source": "none", "chars": 0, "coverage": 0.0})
+    run.write_json(f"enrich/{ANALYSIS_BV}.json", {
+        "stat": {"view": 688819, "like": 14833, "coin": 170, "favorite": 4149,
+                 "share": 95, "reply": 262, "danmaku": 219},
+        "comments": [], "danmaku": {"total": 0, "peaks": [], "top_tokens": []},
+        "sources": {"comments": "empty", "danmaku": "empty"},
+    })
+    evidence = {
+        "bvid": ANALYSIS_BV, "keyword": "AI工具",
+        "items": [
+            {"id": "E0", "source": "title", "sent_text": ANALYSIS_TITLE,
+             "original_text": ANALYSIS_TITLE, "original_span": [0, len(ANALYSIS_TITLE)],
+             "redactions": []},
+            {"id": "E1", "source": "comment", "sent_text": "找不到信息就喜欢瞎编",
+             "original_text": "找不到信息就喜欢瞎编", "original_span": [0, 10],
+             "redactions": [], "rpid": 1},
+            {"id": "E3", "source": "danmaku", "sent_text": "这也太真实了",
+             "original_text": "这也太真实了", "original_span": [0, 6],
+             "time_s": 8.0, "page": 1, "redactions": []},
+        ],
+        "stats": {"items": 3},
+    }
+    run.write_json(f"evidence/{ANALYSIS_BV}.json", evidence)
+
+
+def _run_cli_analysis(run, tmp):
+    import json
+    for args in (
+        ["analyze", "--run-dir", run.path.name, "--runs-dir", str(tmp / "runs"),
+         "--emit-jobs", "--quiet"],
+    ):
+        result = subprocess.run([sys.executable, "-m", "bili_radar", *args],
+                                cwd=ROOT, capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", timeout=30)
+        assert result.returncode == 0, result.stderr
+    vector = json.loads((ROOT / "schemas/vectors/valid-comments-only.json").read_text(encoding="utf-8"))
+    vector["bvid"] = ANALYSIS_BV
+    (run.path / "analysis" / "out").mkdir(parents=True, exist_ok=True)
+    (run.path / "analysis" / "out" / f"{ANALYSIS_BV}.json").write_text(
+        json.dumps(vector, ensure_ascii=False), encoding="utf-8")
+    for args in (
+        ["analyze", "--run-dir", run.path.name, "--runs-dir", str(tmp / "runs"),
+         "--collect", "--quiet"],
+    ):
+        result = subprocess.run([sys.executable, "-m", "bili_radar", *args],
+                                cwd=ROOT, capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", timeout=30)
+        assert result.returncode == 0, result.stderr
+    report = subprocess.run([sys.executable, "-m", "bili_radar", "report",
+                             "--run-dir", run.path.name, "--runs-dir", str(tmp / "runs"),
+                             "--format", "md", "--quiet"],
+                            cwd=ROOT, capture_output=True, text=True,
+                            encoding="utf-8", errors="replace", timeout=30)
+    assert report.returncode == 0, report.stderr
+    text = (run.path / "report.md").read_text(encoding="utf-8")
+    assert "A6" in text
+    assert "通过" in text

@@ -159,7 +159,7 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
             return "pending"
         if language.get("classification") in ("N", "U"):
             return "done"
-        if quality and str(quality.get("classification") or "") == str(language.get("classification")):
+        if reviews.quality_effective(language, quality):
             return "done"
         return "language_done"
 
@@ -230,11 +230,14 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
             raise HTTPException(status_code=404, detail="视频不存在")
         language = reviews.latest(run_id, "language", bvid)
         quality = reviews.latest(run_id, "transcript", bvid)
+        effective = reviews.quality_effective(language, quality)
         detail["review"] = {
             "language": language, "quality": quality,
+            "quality_effective": effective,
+            "quality_current_status": (quality.get("status") if effective else "pending"),
             "language_stale": bool(language and reviews._is_stale(path, language)),
             "quality_stale": bool(quality and reviews._is_stale(path, quality)),
-            "status": "done" if language and (quality or language.get("classification") in ("N", "U")) else "pending",
+            "status": "done" if language and (effective or language.get("classification") in ("N", "U")) else "pending",
         }
         pages = []
         for page in detail.get("transcript", {}).get("pages") or []:
@@ -356,11 +359,12 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
             expected = int(header.strip('"'))
         except ValueError:
             raise HTTPException(status_code=400, detail="If-Match 必须是 revision") from None
-        record = reviews.append(run_id, path, kind, bvid, payload, expected_revision=expected)
-        rows = video_rows(run_id, path)
-        a8l = compute_a8l(Run(path), reviews, rows)
-        reviews.write_metrics(run_id, a8l)
-        index.rebuild()
+        with reviews.locked():
+            record = reviews.append(run_id, path, kind, bvid, payload, expected_revision=expected)
+            rows = video_rows(run_id, path)
+            a8l = compute_a8l(Run(path), reviews, rows)
+            reviews.write_metrics(run_id, a8l)
+            index.rebuild()
         return {"record": record, "a8l": a8l}
 
     @app.put("/api/runs/{run_id}/reviews/language/{bvid}")
@@ -375,16 +379,17 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
     @app.post("/api/runs/{run_id}/reviews/import")
     def import_reviews(run_id: str) -> dict:
         path = resolve(run_id)
-        try:
-            result = import_m4(Run(path), reviews)
-        except FileNotFoundError:
-            raise HTTPException(status_code=404, detail="M4 归档不存在") from None
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from None
-        rows = video_rows(run_id, path)
-        a8l = compute_a8l(Run(path), reviews, rows)
-        reviews.write_metrics(run_id, a8l)
-        index.rebuild()
+        with reviews.locked():
+            try:
+                result = import_m4(Run(path), reviews)
+            except FileNotFoundError:
+                raise HTTPException(status_code=404, detail="M4 归档不存在") from None
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from None
+            rows = video_rows(run_id, path)
+            a8l = compute_a8l(Run(path), reviews, rows)
+            reviews.write_metrics(run_id, a8l)
+            index.rebuild()
         return {"run_id": run_id, "imported": result, "a8l": a8l}
 
     @app.get("/api/runs/{run_id}/metrics/a8l")

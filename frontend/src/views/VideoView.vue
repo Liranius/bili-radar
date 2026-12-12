@@ -173,7 +173,7 @@ function evidenceAnchor(ev: any): { page: number; start: number } | null {
           <div class="divider"></div>
           <h3>人工复核</h3>
           <p class="muted small" v-if="detail.review?.language">
-            分类 {{ detail.review.language.classification || '—' }} · 质量 {{ detail.review.quality?.status || '待复核' }}
+            分类 {{ detail.review.language.classification || '—' }} · 质量 {{ detail.review.quality_current_status || '待复核' }}
             <span v-if="detail.review.language_stale || detail.review.quality_stale"> · 复核已过期</span>
           </p>
           <p class="muted small" v-else>尚未进行语言分类与质量复核。</p>

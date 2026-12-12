@@ -88,7 +88,7 @@ bili-radar metrics --run-dir <run_dir> --gui-dir data/gui
 - W2 API：文稿/证据/音频 Range、复核写入/CAS、M4 导入、A8-L、指纹 stale；
 - Playwright：复核中心、质量复核、rank8 校订、音频/文稿定位、路由切换；
 - 源运行哈希前后一致；
-- 全量 pytest：**279 passed, 1 skipped**（W2 实现时点）；
+- 全量 pytest：**281 passed, 1 skipped**（W2 实现时点）；
 - 唯一 skip：Windows 单文件符号链接权限限制。
 
 工作台归档截图仅保存在本机。
@@ -97,8 +97,8 @@ bili-radar metrics --run-dir <run_dir> --gui-dir data/gui
 
 - P1-1：按 `page` 选择音频源；文稿/证据/claims 锚点统一 `page+time`；无锚点证据不跳转；rank8 全量 350 段可定位；复核表单默认窗口按当前分 P 时长生成，语言/质量保存 page 与试听一致；
 - P1-2：ReviewView 详情请求序号保护 + `loadedRunId/loadedBvid` 保存目标校验；延迟/乱序响应丢弃；切换视频重置到语言分类，未分类/N/U 不展示质量文稿；
-- P1-3：归档 `clip_reviews` 全量导入；原始分类/质量结论与正式 A8、分母、分子双向校验；整批预校验通过后才写入，失败不留下部分记录；
-- P1-4：服务端严格校验顶层/子记录分 P、时间范围、语言区间、校订 ASR 与文稿段一致性、clips 判定；质量复核必须基于当前已保存 L/M 分类及同一分 P；非法记录不改变 revision/A8-L；分类变更使旧质量失效，不在恢复分类后自动计入分子；
+- P1-3：归档 `clip_reviews` 全量导入；原始分类/质量结论与正式 A8、分母、分子双向校验；导入与人工保存共用运行锁，整批写入失败只回滚本次导入，不删除并发人工记录；
+- P1-4：服务端严格校验顶层/子记录分 P、时间范围、语言区间、校订 ASR 与文稿段一致性、clips 判定；质量复核必须携带并匹配当前 `language_revision` 及同一分 P；冲突返回 409；复核中心/视频列表/视频详情/待复核筛选/A8-L 共用质量有效性判定；
 - P2-1：A8-L 增加 `denominator_detail` / `numerator_detail` / `excluded_detail`，rank4 在分母明细、不在分子明细；`included` 保留分子明细兼容语义，`excluded` 为非分子明细；
 - P2-2：`Range: bytes=-N` 返回文件末尾 N 字节。
 
@@ -124,10 +124,14 @@ bili-radar metrics --run-dir <run_dir> --gui-dir data/gui
   - `test_language_change_invalidates_old_quality`
   - `test_quality_requires_current_language_stage_and_page`
   - `test_import_rolls_back_mid_write_failure`
+  - `test_import_does_not_rollback_concurrent_manual_save`
+  - `test_stale_quality_revision_rejected`
 - `bili-radar metrics` CLI 与 API 均验证 4/5；
 - P1-1 不等长分 P：P1=352 秒、P2=220 秒，P2 窗口 0–30/88–132/190–220，语言区间/质量校订 page=2；P1/P2 往返恢复各自记录；
 - P1-2 非整数/非法页码：顶层与子记录 1.5/0/999 均 400，不改变 A8-L / revision / events；
 - P1-3 写入失败：模拟第 3 条写入异常，回滚新文件与 events，保留导入前记录，故障解除后重试成功；
+- P1-3 并发：导入暂停期间另一客户端保存第 10 名，导入失败回滚后人工记录与依据仍存在，重试导入后 A8-L 4/5；
+- P1-2 过期质量：页面 A revision=1 提交时页面 B 已 L→N→L(revision=3)，质量保存 409，A8-L 3/5；重新加载并基于 revision=3 重做后恢复 4/5；
 - P2-2：`Range: bytes=-100` 返回末尾 100 字节，`Content-Range` 与长度精确；
 - P2-1：`denominator_detail=5`、`numerator_detail=4`，rank4 在分母、不在分子。
 - M4 导入：`10` 条语言分类、`5` 条质量复核；A8-L `4/5=80%`，`L=4/M=1/N=5/U=0`；
@@ -135,11 +139,12 @@ bili-radar metrics --run-dir <run_dir> --gui-dir data/gui
 逐字抽听记录仅供本地复核。
 - CLI/API 一致性：`bili-radar metrics` 与 `/api/runs/<id>/metrics/a8l` 均为 `4/5 pass`。
 - Playwright：复核中心、质量复核、rank8（含第 347 段尾部校订定位）、音频/文稿定位、路由切换、报告 A8-L；
+- Playwright 双页面质量专项：`w2-stale-quality.mjs`（L→N→L、旧表单 409、A8-L 3/5、重做后 4/5）；
 - Playwright P2 表单专项：`w2-p2-review.mjs`（选择 P2、默认窗口按 P2 时长、语言/质量保存 page=2、重读一致）；
 - Playwright 专项：
   - `w2-audio.mjs`：P1/P2 来源、弹幕 `time_s`、无锚点证据不跳转；
   - `w2-race.mjs`：延迟 rank3 后切回 rank8，标题/音频/PUT 目标一致。
-- 全套 pytest：**279 passed, 1 skipped**；
+- 全套 pytest：**281 passed, 1 skipped**；
 - 两份真实运行副本 357 个文件：API 文稿/证据/音频/A8-L/复核访问前后哈希与 mtime 一致；
 - 三份 M4/AI/旧归档源数据未被 overlay 写入。
 

@@ -116,6 +116,9 @@ class ReviewStore:
             raise ReviewError("复核路径越界") from None
         return path
 
+    def locked(self):
+        return _LOCK
+
     def review_path(self, run_id: str, kind: str, bvid: str) -> Path:
         return self._path(run_id, kind, bvid)
 
@@ -180,6 +183,11 @@ class ReviewStore:
                 language = self.latest(run_id, "language", bvid)
                 if not language or language.get("classification") not in {"L", "M"}:
                     raise ReviewError("质量复核必须先保存有效 L/M 语言分类")
+                supplied_language_revision = payload.get("language_revision")
+                if supplied_language_revision is None:
+                    raise ReviewError("质量复核缺少 language_revision")
+                if parse_page(supplied_language_revision) != parse_page(language.get("revision")):
+                    raise ReviewConflict("语言分类已更新，请刷新并重新复核")
                 language_page = parse_page(language.get("page"))
                 if raw_page is not None and parse_page(raw_page) != language_page:
                     raise ReviewError("质量复核分 P 与语言分类不一致")
@@ -364,15 +372,30 @@ class ReviewStore:
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp, path)
 
+    def quality_effective(self, language: dict | None, quality: dict | None) -> bool:
+        if not language or not quality:
+            return False
+        classification = str(language.get("classification") or "")
+        if classification not in {"L", "M"}:
+            return False
+        if str(quality.get("classification") or "") != classification:
+            return False
+        if int(quality.get("page") or 1) != int(language.get("page") or 1):
+            return False
+        return int(quality.get("language_revision") or 0) == int(language.get("revision") or 0)
+
     def summary(self, run_id: str, run_path: Path, videos: list[dict]) -> list[dict]:
         rows = []
         for video in videos:
             bvid = str(video.get("bvid") or "")
             language = self.latest(run_id, "language", bvid)
             quality = self.latest(run_id, "transcript", bvid)
+            effective = self.quality_effective(language, quality)
             rows.append({
                 "bvid": bvid, "rank": video.get("rank"), "title": video.get("title") or "",
                 "language": language, "quality": quality,
+                "quality_effective": effective,
+                "quality_current_status": (quality.get("status") if effective else "pending"),
                 "language_stale": bool(language and self._is_stale(run_path, language)),
                 "quality_stale": bool(quality and self._is_stale(run_path, quality)),
             })

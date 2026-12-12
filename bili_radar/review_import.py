@@ -104,6 +104,13 @@ def _quality_payload(record: dict, review_record: dict, corrections_source: list
 def import_m4(run: Run, store: ReviewStore,
               review_path: Path | None = None,
               a8l_path: Path | None = None) -> dict:
+    with store.locked():
+        return _import_m4(run, store, review_path, a8l_path)
+
+
+def _import_m4(run: Run, store: ReviewStore,
+               review_path: Path | None = None,
+               a8l_path: Path | None = None) -> dict:
     review_path = Path(review_path) if review_path else M4_ARCHIVE / "M4-P1-review.json"
     a8l_path = Path(a8l_path) if a8l_path else M4_ARCHIVE / "M4-A8-L-recalculation.json"
     if not review_path.is_file() or not a8l_path.is_file():
@@ -124,7 +131,9 @@ def import_m4(run: Run, store: ReviewStore,
         video = video_by_bvid.get(bvid, {})
         review_record = review_by_bvid.get(bvid, {})
         _check_consistency(record, review_record)
-        if not store.latest(run.path.name, "language", bvid):
+        existing_language = store.latest(run.path.name, "language", bvid)
+        language_revision = int(existing_language.get("revision") or 0) if existing_language else 1
+        if not existing_language:
             classification = str(record.get("classification") or "U")
             fingerprints = {}
             if review_record.get("sha256"):
@@ -148,6 +157,7 @@ def import_m4(run: Run, store: ReviewStore,
                                   if str(item.get("bvid") or "") == bvid
                                   or int(item.get("rank") or 0) == int(record.get("rank") or 0)]
             payload = _quality_payload(record, review_record, corrections_source)
+            payload["language_revision"] = language_revision
             quality_fingerprints = {}
             if review_record.get("transcript_sha256") or record.get("transcript_sha256"):
                 quality_fingerprints["transcript_sha256"] = str(

@@ -23,7 +23,8 @@ const audio = ref<HTMLAudioElement | null>(null)
 const currentTime = ref(0)
 const activeTab = ref<'language' | 'quality'>('language')
 const form = ref({
-  classification: 'U', languageBasis: '', page: 1, windows: [] as any[], spanStart: 0, spanEnd: 0,
+  classification: 'U', languageBasis: '', languageRevision: 0, page: 1,
+  windows: [] as any[], spanStart: 0, spanEnd: 0,
   status: 'pending', qualityBasis: '', corrections: [] as any[], clips: [] as any[],
 })
 let seq = 0
@@ -142,11 +143,12 @@ async function loadDetail() {
     form.value = {
       classification: lang?.classification || 'U',
       languageBasis: lang?.basis || '',
+      languageRevision: Number(lang?.revision || 0),
       page,
       windows: lang?.windows?.length ? JSON.parse(JSON.stringify(lang.windows)) : defaultWindows(duration),
       spanStart: Number(lang?.language_span?.[0] ?? 0),
       spanEnd: Number(lang?.language_span?.[1] ?? Math.round(duration)),
-      status: qual?.status || 'pending',
+      status: qual?.quality_effective ? qual.status : 'pending',
       qualityBasis: qual?.basis || '',
       corrections: qual?.corrections?.length ? JSON.parse(JSON.stringify(qual.corrections)) : [],
       clips: qual?.clips?.length ? JSON.parse(JSON.stringify(qual.clips)) : [],
@@ -225,6 +227,7 @@ async function saveQuality() {
       classification: savedLanguage.value?.classification,
       status: form.value.status,
       page: languagePage,
+      language_revision: Number(form.value.languageRevision || 0),
       basis: form.value.qualityBasis,
       clips: form.value.clips,
       corrections: form.value.corrections.filter((item: any) => item.corrected || item.asr),
@@ -237,7 +240,12 @@ async function saveQuality() {
     await reloadAll()
     message.value = '质量复核已保存' 
   } catch (e) {
-    saveError.value = e instanceof Error ? e.message : String(e)
+    const text = e instanceof Error ? e.message : String(e)
+    saveError.value = text
+    if (text.includes('语言分类已更新') || text.includes('409')) {
+      await reloadAll()
+      saveError.value = '语言分类已更新，请刷新并基于最新分类重新复核'
+    }
   } finally {
     saving.value = false
   }
@@ -351,8 +359,8 @@ watch(() => [route.params.runId, route.params.bvid], async () => {
               <span class="pill" :class="row.language?.classification === 'L' || row.language?.classification === 'M' ? 'good' : row.language?.classification ? 'warn' : ''">
                 {{ row.language?.classification || '未分类' }}
               </span>
-              <span class="pill" :class="row.quality?.status === 'pass' ? 'good' : row.quality?.status === 'fail' ? 'bad' : 'warn'">
-                {{ row.quality?.status || '—' }}
+              <span class="pill" :class="row.quality_current_status === 'pass' ? 'good' : row.quality_current_status === 'fail' ? 'bad' : 'warn'">
+                {{ row.quality_current_status === 'pending' && row.quality ? '待复核' : (row.quality_current_status || '—') }}
               </span>
               <span v-if="row.language_stale || row.quality_stale" class="pill bad">stale</span>
             </RouterLink>

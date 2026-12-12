@@ -488,7 +488,7 @@ curation_index(run_id, bvid, status, updated_at)
   "target": 0.7, "minimum_n": 5,
   "counts": {"L":4,"M":1,"N":5,"U":0},
   "included": [{"rank":3,"bvid":"...","classification":"L","a8":true,"quality":"pass"}],
-  "excluded": [{"rank":4,"bvid":"...","reason":"below_a8_chars"}],
+  "excluded": [{"rank":4,"bvid":"...","reason":"a8_not_met"}],
   "denominator_detail": [{"rank":3,"bvid":"...","in_numerator":true}],
   "numerator_detail": [{"rank":3,"bvid":"...","in_numerator":true}],
   "excluded_detail": [{"rank":4,"bvid":"...","reason":"a8_not_met"}],

@@ -93,7 +93,7 @@ def test_review_overlay_write_cas_and_a8l_import():
                           json=missing_span, headers={"If-Match": "1"}).status_code == 400
         quality = client.put(f"/api/runs/{M4}/reviews/transcript/{BV}",
                              json={"classification": "L", "status": "pass",
-                                   "page": 1, "corrections": []},
+                                   "page": 1, "language_revision": 1, "corrections": []},
                              headers={"If-Match": "0"})
         assert quality.status_code == 200
         assert (tmp / "gui" / M4 / "reviews" / "language" / f"{BV}.json").exists()
@@ -246,7 +246,8 @@ def test_quality_review_recalculates_a8l():
         assert client.post(f"/api/runs/{M4}/reviews/import").status_code == 200
         rank3 = client.get(f"/api/runs/{M4}/reviews/transcript/{BV}").json()
         revision = rank3["revisions"][-1]["revision"]
-        payload = {"classification": "L", "status": "fail", "page": 1, "corrections": []}
+        payload = {"classification": "L", "status": "fail", "page": 1,
+                   "language_revision": 1, "corrections": []}
         response = client.put(f"/api/runs/{M4}/reviews/transcript/{BV}",
                               json=payload, headers={"If-Match": str(revision)})
         assert response.status_code == 200
@@ -294,7 +295,7 @@ def test_import_clips_and_noop_save_preserves_basis():
         assert [clip["result"] for clip in quality["clips"]] == ["material", "match", "match", "match", "material"]
         assert len(quality["corrections"]) == 2
         assert quality["basis"]
-        payload = {key: quality[key] for key in ("classification", "status", "page", "clips", "corrections", "basis")}
+        payload = {key: quality[key] for key in ("classification", "status", "page", "language_revision", "clips", "corrections", "basis")}
         response = client.put(f"/api/runs/{M4}/reviews/transcript/{quality['bvid'] if 'bvid' in quality else archive_field("m4Video8")}",
                               json=payload, headers={"If-Match": str(quality["revision"])})
         assert response.status_code == 200
@@ -398,7 +399,7 @@ def test_invalid_child_pages_do_not_change_a8l():
         rank8 = next(item for item in reviews if item["rank"] == 8)
         revision = rank8["quality"]["revision"]
         pending = {"classification": "L", "status": "pending", "page": 1,
-                   "clips": [], "corrections": [], "basis": "pending"}
+                   "language_revision": 1, "clips": [], "corrections": [], "basis": "pending"}
         response = client.put(f"/api/runs/{M4}/reviews/transcript/{RANK_8}",
                               json=pending, headers={"If-Match": str(revision)})
         assert response.status_code == 200
@@ -470,7 +471,7 @@ def test_non_integer_pages_rejected():
         rank8 = next(item for item in reviews if item["rank"] == 8)
         revision = rank8["quality"]["revision"]
         pending = {"classification": "L", "status": "pending", "page": 1,
-                   "clips": [], "corrections": [], "basis": "pending"}
+                   "language_revision": 1, "clips": [], "corrections": [], "basis": "pending"}
         response = client.put(f"/api/runs/{M4}/reviews/transcript/{RANK_8}",
                               json=pending, headers={"If-Match": str(revision)})
         assert response.status_code == 200
@@ -618,5 +619,125 @@ def test_quality_requires_current_language_stage_and_page():
                           headers={"If-Match": str(language_revision + 1)}).status_code == 200
         assert client.put(f"/api/runs/{M4}/reviews/transcript/{RANK_8}",
                           json={**quality, "page": 2}, headers={"If-Match": str(quality_revision)}).status_code == 400
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+def test_stale_quality_revision_rejected():
+    tmp = ROOT / "data" / "_test_w2_stale_quality"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        client = _client(tmp)
+        assert client.post(f"/api/runs/{M4}/reviews/import").status_code == 200
+        reviews = client.get(f"/api/runs/{M4}/reviews").json()["reviews"]
+        rank8 = next(item for item in reviews if item["rank"] == 8)
+        language_revision = rank8["language"]["revision"]
+        windows = rank8["language"]["windows"]
+        assert client.put(f"/api/runs/{M4}/reviews/language/{RANK_8}",
+                          json={"classification": "N", "page": 1, "windows": windows},
+                          headers={"If-Match": str(language_revision)}).status_code == 200
+        assert client.put(f"/api/runs/{M4}/reviews/language/{RANK_8}",
+                          json={"classification": "L", "page": 1, "windows": windows},
+                          headers={"If-Match": str(language_revision + 1)}).status_code == 200
+        assert client.get(f"/api/runs/{M4}/metrics/a8l").json()["numerator"] == 3
+        review_row = next(item for item in client.get(f"/api/runs/{M4}/reviews").json()["reviews"]
+                          if item["rank"] == 8)
+        assert review_row["quality_effective"] is False
+        assert review_row["quality_current_status"] == "pending"
+        videos = client.get(f"/api/runs/{M4}/videos").json()["videos"]
+        assert next(item for item in videos if item["bvid"] == archive_field("m4Video8"))["review_status"] == "language_done"
+        pending_rows = client.get(f"/api/runs/{M4}/videos?filter=review").json()["videos"]
+        assert archive_field("m4Video8") in {item["bvid"] for item in pending_rows}
+        detail = client.get(f"/api/runs/{M4}/videos/{RANK_8}").json()
+        assert detail["review"]["quality_current_status"] == "pending"
+        events = (tmp / "gui" / M4 / "reviews" / "events.jsonl").read_text(encoding="utf-8").splitlines()
+        quality_revision = rank8["quality"]["revision"]
+        stale = {"classification": "L", "status": "pass", "page": 1,
+                 "language_revision": language_revision, "clips": [], "corrections": [], "basis": "stale"}
+        response = client.put(f"/api/runs/{M4}/reviews/transcript/{RANK_8}",
+                              json=stale, headers={"If-Match": str(quality_revision)})
+        assert response.status_code == 409
+        current = next(item for item in client.get(f"/api/runs/{M4}/reviews").json()["reviews"]
+                       if item["rank"] == 8)["quality"]
+        assert current["revision"] == quality_revision
+        assert client.get(f"/api/runs/{M4}/metrics/a8l").json()["numerator"] == 3
+        assert len((tmp / "gui" / M4 / "reviews" / "events.jsonl").read_text(encoding="utf-8").splitlines()) == len(events)
+        fresh = {**stale, "language_revision": language_revision + 2}
+        response = client.put(f"/api/runs/{M4}/reviews/transcript/{RANK_8}",
+                              json=fresh, headers={"If-Match": str(quality_revision)})
+        assert response.status_code == 200
+        assert response.json()["a8l"]["numerator"] == 4
+        assert response.json()["record"]["language_revision"] == language_revision + 2
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+def test_import_does_not_rollback_concurrent_manual_save():
+    import threading
+    from fastapi.testclient import TestClient
+    from bili_radar.review_import import import_m4
+    from bili_radar.run import Run
+
+    tmp = ROOT / "data" / "_test_w2_import_concurrent"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        client = _client(tmp)
+        other = TestClient(client.app)
+        other.get("/api/session?token=test-token")
+        store = client.app.state.reviews
+        run = Run(ROOT / "data" / "runs" / M4)
+        videos = json.loads((run.path / "videos.json").read_text(encoding="utf-8"))["videos"]
+        bvid = next(item["bvid"] for item in videos if item["rank"] == 10)
+        original = store.append
+        ready = threading.Event()
+        release = threading.Event()
+        calls = {"n": 0}
+        captured = {}
+
+        def flaky(*args, **kwargs):
+            if threading.current_thread().name != "ImportThread":
+                return original(*args, **kwargs)
+            calls["n"] += 1
+            result = original(*args, **kwargs)
+            if calls["n"] == 1:
+                ready.set()
+                release.wait(5)
+            if calls["n"] == 2:
+                raise OSError("simulated import failure")
+            return result
+
+        store.append = flaky
+
+        def do_import():
+            try:
+                import_m4(run, store)
+            except Exception as error:
+                captured["error"] = error
+
+        thread = threading.Thread(target=do_import, name="ImportThread")
+        thread.start()
+        assert ready.wait(5)
+        payload = {"classification": "L", "page": 1, "basis": "concurrent manual save",
+                   "windows": [{"label": "开头", "start_s": 0, "end_s": 30}]}
+        result = {}
+
+        def save():
+            response = other.put(f"/api/runs/{M4}/reviews/language/{bvid}", json=payload,
+                                 headers={"If-Match": "0"})
+            result["status"] = response.status_code
+
+        saver = threading.Thread(target=save)
+        saver.start()
+        saver.join(0.2)
+        assert saver.is_alive(), result
+        release.set()
+        thread.join(10)
+        saver.join(10)
+        assert isinstance(captured.get("error"), OSError)
+        assert result.get("status") == 200
+        stored = store.latest(run.path.name, "language", bvid)
+        assert stored and stored["basis"] == "concurrent manual save"
+        store.append = original
+        imported = import_m4(run, store)
+        assert imported["language"] + imported["quality"] > 0
+        assert client.get(f"/api/runs/{M4}/metrics/a8l").json()["numerator"] == 4
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

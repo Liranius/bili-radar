@@ -95,10 +95,10 @@ bili-radar metrics --run-dir <run_dir> --gui-dir data/gui
 
 ## 7. 复审整改记录
 
-- P1-1：按 `page` 选择音频源；文稿/证据/claims 锚点统一 `page+time`；无锚点证据不跳转；rank8 全量 350 段可定位；
+- P1-1：按 `page` 选择音频源；文稿/证据/claims 锚点统一 `page+time`；无锚点证据不跳转；rank8 全量 350 段可定位；复核表单默认窗口按当前分 P 时长生成，语言/质量保存 page 与试听一致；
 - P1-2：ReviewView 详情请求序号保护 + `loadedRunId/loadedBvid` 保存目标校验；延迟/乱序响应丢弃；切换视频重置到语言分类，未分类/N/U 不展示质量文稿；
 - P1-3：归档 `clip_reviews` 全量导入；原始分类/质量结论与正式 A8、分母、分子双向校验；整批预校验通过后才写入，失败不留下部分记录；
-- P1-4：服务端严格校验顶层/子记录分 P、时间范围、语言区间、校订 ASR 与文稿段一致性、clips 判定；非法记录不改变 revision/A8-L；
+- P1-4：服务端严格校验顶层/子记录分 P、时间范围、语言区间、校订 ASR 与文稿段一致性、clips 判定；非法记录不改变 revision/A8-L；切换视频重置语言阶段，未分类/N/U 不展示质量 ASR；
 - P2-1：A8-L 增加 `denominator_detail` / `numerator_detail` / `excluded_detail`，rank4 在分母明细、不在分子明细；`included` 保留分子明细兼容语义，`excluded` 为非分子明细；
 - P2-2：`Range: bytes=-N` 返回文件末尾 N 字节。
 

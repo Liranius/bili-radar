@@ -826,3 +826,54 @@ def test_queued_placeholder_cannot_be_treated_as_empty(monkeypatch):
         assert "尚未完成发现" in final["error"]
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_old_success_execution_does_not_mask_new_fetch_failure(monkeypatch):
+    import bili_radar.web.tasks as task_module
+
+    tmp = ROOT / "data" / "_test_w3_old_success"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _client(tmp)
+        class FakeClient:
+            stats = {"requests": 1}
+
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def close(self):
+                pass
+
+        def fake_discover(client, options):
+            return {"query": {"keyword": options.keyword, "source": "keyword"},
+                    "coverage": {"value": "complete", "stop_reason": "natural_end",
+                                 "selected_count": 1},
+                    "videos": [{"bvid": "BV1oldsuccess", "rank": 1}]}
+
+        def good_fetch(*args, **kwargs):
+            return {"count": 1, "material_count": 1}
+
+        def good_transcribe(*args, **kwargs):
+            return {"count": 1, "usable": 1, "results": []}
+
+        monkeypatch.setattr(task_module, "BiliClient", FakeClient)
+        monkeypatch.setattr(task_module, "discover", fake_discover)
+        monkeypatch.setattr(task_module, "fetch_run", good_fetch)
+        monkeypatch.setattr(task_module, "transcribe_run", good_transcribe)
+        first = client.post("/api/runs", json={"mode": "keyword", "keyword": "old-success"}).json()["task"]
+        assert _wait(client, first["task_id"])["status"] == "succeeded"
+        run_id = first["run_id"]
+
+        def bad_fetch(*args, **kwargs):
+            raise RuntimeError("second fetch failed")
+
+        monkeypatch.setattr(task_module, "fetch_run", bad_fetch)
+        second = client.post("/api/tasks", json={"run_id": run_id, "type": "fetch"}).json()["task"]
+        final = _wait(client, second["task_id"])
+        assert final["status"] == "failed"
+        manifest = Run(tmp / "runs" / run_id).read_json("manifest.json")
+        fetch = [item for item in manifest["executions"] if item["stage"] == "fetch"]
+        assert fetch[-1]["success"] is False
+        assert any(item["success"] is True for item in fetch[:-1])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

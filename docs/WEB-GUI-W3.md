@@ -102,9 +102,10 @@ W4 的 Agent 交接、报告生成与选题不在本阶段。
   - `test_unfrozen_run_inherits_all_query_fields`
   - `test_real_web_service_exit_and_immediate_restart`（真实独立 Web 服务进程）
   - `test_queued_placeholder_cannot_be_treated_as_empty`
+  - `test_old_success_execution_does_not_mask_new_fetch_failure`
   - `test_cli_and_gui_discovery_artifact_contract`（真实 CLI 阶段 + Web 阶段，模拟外部发现）
   - `test_create_task_for_existing_run_and_idempotency`
-- 当前全套 pytest：**316 passed, 1 skipped**（W1 25、W2 25、W3 30，另有基础回归）
+- 当前全套 pytest：**317 passed, 1 skipped**（W1 25、W2 25、W3 31，另有基础回归）
 - `tests/test_web_w3_review.py`：
   - `test_resume_frozen_does_not_rediscover`
   - `test_resume_failed_canceled_interrupted_keeps_frozen_videos`

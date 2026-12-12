@@ -1,6 +1,6 @@
 # 设计：本地 Web GUI 与研究工作流（Phase 3 / W0）
 
-- 状态：**W0 设计已批准；W1 只读工作台已正式签收（2026-12-10，`44713a7`）；W2 文稿/证据/复核/A8-L 已实现，待复审；W3–W4 未开始**
+- 状态：**W0 设计已批准；W1 只读工作台已正式签收（2026-12-10，`44713a7`）；W2 文稿/证据/复核/A8-L 已正式签收（2026-12-12，`c0da79b`）；W3 任务创建与后台执行已实现，待 W3 复审；W4 未开始**
 - 日期：2026-12-09
 - 范围：Phase 3 首版 W1–W4 的设计基线
 - 基线：M1–M4 已签收，现有 236 项测试通过
@@ -606,7 +606,7 @@ W2 验收必须用 M4 冻结运行 + 归档 review 导入，复现：
 - 不用新建任务；历史运行可直接打开；
 - 验收：M4 运行 10 条、A1–A4/A8 读数一致；旧格式运行可读；空/缺产物降级；无写操作。
 
-### W2：文稿/证据/A8-L 复核（实现完成，待复审）
+### W2：文稿/证据/A8-L 复核（正式签收 2026-12-12，`c0da79b`）
 
 - 音频播放、文稿时间戳、爆点/证据联动；
 - 复核中心、语言分类、质量复核、校订、overlay；
@@ -616,10 +616,14 @@ W2 验收必须用 M4 冻结运行 + 归档 review 导入，复现：
 - API：`/transcript`、`/evidence`、`/audio`、`/reviews/*`、`/metrics/a8l`；
 - overlay：`data/gui/<run_id>/reviews/`，运行目录只读。
 
-### W3：任务创建与后台执行
+### W3：任务创建与后台执行（实现完成，待复审）
 
 - 新建研究、discover/fetch/transcribe 任务、SSE、取消/恢复、预算/风控；
 - 验收：GUI 新建关键词/排行榜运行；刷新不中断；重复点击幂等；预算耗尽/拦截失败状态；CLI 可继续操作。
+- 实现：`bili_radar/web/tasks.py`、`POST /api/runs`、`/api/tasks/*`、`/api/state/limits`；
+- 任务持久化：`state/tasks.sqlite`；状态 `queued/running/succeeded/failed/canceled/interrupted`；
+- 流水线复用 `discover`/`discover_ranking`、`fetch_run`、`transcribe_run`；
+- 前端 Dashboard 新建任务、SSE 进度、取消/恢复、刷新恢复。
 
 ### W4：Agent 交接/报告/选题
 

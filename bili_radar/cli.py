@@ -140,7 +140,7 @@ def build_parser() -> argparse.ArgumentParser:
     report.add_argument("--format", default="md,csv,jsonl", help="输出格式，逗号分隔（默认 md,csv,jsonl）")
     report.add_argument("--quiet", action="store_true", help="不输出进度")
 
-    web = sub.add_parser("web", help="启动本地 Web GUI（只读 W1）")
+    web = sub.add_parser("web", help="启动本地 Web GUI（W1–W3）")
     web.add_argument("--host", default="127.0.0.1", help="监听地址（仅本机）")
     web.add_argument("--port", type=int, default=8765, help="端口（默认 8765）")
     web.add_argument("--runs-dir", default="data/runs", help="运行目录根")
@@ -150,6 +150,7 @@ def build_parser() -> argparse.ArgumentParser:
     web.add_argument("--token", default=None, help="测试用固定令牌")
     web.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
     web.add_argument("--quiet", action="store_true", help="不输出启动提示")
+    web.add_argument("--task-stub", action="store_true", help=argparse.SUPPRESS)
 
     return parser
 
@@ -631,12 +632,13 @@ def _run_web(args: argparse.Namespace) -> int:
         print(f"前端构建不存在：{static_dir}\n请先执行：cd frontend && npm install && npm run build", file=sys.stderr)
         return 2
     app = create_app(runs_dir=Path(args.runs_dir), state_dir=Path(args.state_dir),
-                     static_dir=static_dir, token=args.token, gui_dir=Path(args.gui_dir))
+                     static_dir=static_dir, token=args.token, gui_dir=Path(args.gui_dir),
+                     task_stub=bool(getattr(args, "task_stub", False)))
     token = app.state.token
     url = f"http://{args.host}:{args.port}/?token={token}"
     if not args.quiet:
         print(f"bili-radar Web GUI: {url}")
-        print("只读 W1：仅浏览历史运行，不会写入运行目录")
+        print("W1–W3：浏览历史运行、复核，或新建/执行研究任务")
     if not args.no_browser:
         import threading
         import webbrowser

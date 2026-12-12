@@ -879,3 +879,34 @@ def test_invalid_reason_messages_are_specific():
         assert "校订原句" in error({**base, "corrections": [{"start_s": 0, "end_s": 3.72, "asr": "不存在", "corrected": "y"}]})
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+def test_run_lock_releases_thread_after_open_failure():
+    import pytest
+    import threading
+    from bili_radar.reviews import ReviewStore
+
+    tmp = ROOT / "data" / "_test_w2_lock_failure"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        store = ReviewStore(tmp / "gui")
+        lock = store.run_lock("test-run")
+        original = lock._open_locked
+
+        def fail_open():
+            raise PermissionError("simulated lock open failure")
+
+        lock._open_locked = fail_open
+        with pytest.raises(PermissionError):
+            with lock:
+                pass
+        lock._open_locked = original
+        acquired = []
+        worker = threading.Thread(target=lambda: acquired.append(lock.__enter__()) or lock.__exit__(None, None, None))
+        worker.start()
+        worker.join(2)
+        assert not worker.is_alive()
+        assert acquired
+        assert lock.depth == 0
+        assert lock.handle is None
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

@@ -40,6 +40,21 @@ export type VideoRow = {
   degraded: string[]
 }
 
+export type TaskSummary = {
+  task_id: string
+  run_id: string
+  type: string
+  status: string
+  phase: string
+  progress: number
+  params: Record<string, unknown>
+  result: Record<string, unknown>
+  error: string
+  created_at: string
+  started_at?: string
+  ended_at?: string
+}
+
 export const tokenState = { token: '' }
 
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {

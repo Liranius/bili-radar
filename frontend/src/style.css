@@ -274,3 +274,11 @@ blockquote { margin: 0 0 6px; border-left: 3px solid var(--brand); padding-left:
 
 .page-switch { display: flex; gap: 6px; }
 @media (max-width: 700px) { .clip-row { grid-template-columns: 50px 1fr; } }
+
+.create-panel { margin-bottom: 18px; }
+.create-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.small-label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.mini { width: 58px; border: 1px solid var(--line); border-radius: 6px; padding: 5px 6px; background: var(--panel); }
+.progress-track { height: 8px; border-radius: 999px; background: var(--line); overflow: hidden; margin: 10px 0 6px; }
+.progress-bar { height: 100%; background: var(--accent); transition: width .25s ease; }
+.task-panel { margin-bottom: 18px; }

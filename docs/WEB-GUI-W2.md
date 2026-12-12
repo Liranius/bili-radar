@@ -1,6 +1,6 @@
 # Web GUI W2：文稿、证据、音频定位、人工复核与 A8-L
 
-> 状态：**开发实现完成，待 W2 复审**。W2 不写 `data/runs`；复核、校订和 A8-L 派生结果只写 `data/gui/<run_id>/`。
+> 状态：**W2 已正式签收（2026-12-12，`c0da79b`）**。W2 不写 `data/runs`；复核、校订和 A8-L 派生结果只写 `data/gui/<run_id>/`。
 
 ## 1. 实现范围
 
@@ -130,7 +130,9 @@ bili-radar metrics --run-dir <run_dir> --gui-dir data/gui
   - `test_pending_quality_is_not_marked_done`
   - `test_quality_requires_language_revision`
   - `test_invalid_reason_messages_are_specific`
+  - `test_run_lock_releases_thread_after_open_failure`（签收后 P2 修复）
   - `test_invalid_reason_messages_are_specific`
+  - `test_run_lock_releases_thread_after_open_failure`（签收后 P2 修复）
 - `bili-radar metrics` CLI 与 API 均验证 4/5；
 - P1-1 不等长分 P：P1=352 秒、P2=220 秒，P2 窗口 0–30/88–132/190–220，语言区间/质量校订 page=2；P1/P2 往返恢复各自记录；
 - P1-2 非整数/非法页码：顶层与子记录 1.5/0/999 均 400，不改变 A8-L / revision / events；
@@ -155,7 +157,7 @@ bili-radar metrics --run-dir <run_dir> --gui-dir data/gui
 - 两份真实运行副本 357 个文件：API 文稿/证据/音频/A8-L/复核访问前后哈希与 mtime 一致；
 - 三份 M4/AI/旧归档源数据未被 overlay 写入。
 
-## 9. W2 验收记录（实现证据，待复审）
+## 9. W2 验收记录（正式签收）
 
 | 编号 | 结果 |
 |---|---|
@@ -169,6 +171,10 @@ bili-radar metrics --run-dir <run_dir> --gui-dir data/gui
 | W2-A8 | 运行目录只读；overlay 在 data/gui 可重建 |
 | W2-A9 | Playwright 复核/音频/路由/报告回归通过 |
 
-未完成/待复审：W2 尚未正式签收；W3 新建任务与后台队列未开始。
+正式签收：2026-12-12，基于 `c0da79b`；W2-A1 至 W2-A9 全部通过。
+
+签收后非阻塞 P2：`_RunFileLock.__enter__` 文件锁获取异常时需释放已取得的线程锁；已在 W3 初期修复并补回归 `test_run_lock_releases_thread_after_open_failure`。
+
+W3 已获授权启动；W3 新建任务、后台队列、SSE、取消/恢复与预算风控进入下一阶段。
 
 W2 不包含 W3 新建任务/后台队列；不包含 W4 Agent 交接与报告生成。

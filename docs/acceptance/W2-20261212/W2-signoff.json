@@ -1,0 +1,69 @@
+{
+  "stage": "W2",
+  "status": "signed",
+  "signed_at": "2026-12-12T20:03:08+08:00",
+  "signed_commit": "c0da79b",
+  "scope": [
+    "文稿/证据/音频定位",
+    "人工语言/质量复核 overlay",
+    "A8-L 工程化与 M4 复算",
+    "CLI/GUI 一致性"
+  ],
+  "acceptance": {
+    "W2-A1": "pass",
+    "W2-A2": "pass",
+    "W2-A3": "pass",
+    "W2-A4": "pass",
+    "W2-A5": "pass",
+    "W2-A6": "pass",
+    "W2-A7": "pass",
+    "W2-A8": "pass",
+    "W2-A9": "pass"
+  },
+  "m4": {
+    "run_id": "archive-673a087e61",
+    "a8": "4/10",
+    "a8l": "4/5",
+    "ratio": 0.8,
+    "counts": {
+      "L": 4,
+      "M": 1,
+      "N": 5,
+      "U": 0
+    },
+    "denominator_ranks": [
+      3,
+      4,
+      5,
+      7,
+      8
+    ],
+    "numerator_ranks": [
+      3,
+      5,
+      7,
+      8
+    ],
+    "rank4_chars": 179,
+    "rank8_clips": 5,
+    "rank8_corrections": 2,
+    "reimport_skipped": 15
+  },
+  "tests": {
+    "pytest": "285 passed, 1 skipped at signoff; W2 专项 25 after post-signoff lock P2",
+    "playwright": [
+      "w1-smoke",
+      "w2-audio",
+      "w2-race",
+      "w2-p2-review",
+      "w2-stale-quality"
+    ]
+  },
+  "post_signoff_p2": {
+    "id": "run-file-lock-open-failure",
+    "status": "fixed",
+    "regression": "test_run_lock_releases_thread_after_open_failure"
+  },
+  "next": "W3 authorized",
+  "public_summary": true
+}

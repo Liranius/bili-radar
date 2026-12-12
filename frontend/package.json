@@ -11,7 +11,8 @@
     "e2e:race": "node e2e/w2-race.mjs",
     "e2e:audio": "node e2e/w2-audio.mjs",
     "e2e:p2": "node e2e/w2-p2-review.mjs",
-    "e2e:stale": "node e2e/w2-stale-quality.mjs"
+    "e2e:stale": "node e2e/w2-stale-quality.mjs",
+    "e2e:w3": "node e2e/w3-smoke.mjs"
   },
   "dependencies": {
     "vue": "^3.5.13",

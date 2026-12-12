@@ -11,6 +11,7 @@ from __future__ import annotations
 import hmac
 import json
 import secrets
+import time
 from pathlib import Path
 
 from fastapi import Body, FastAPI, HTTPException, Request, Response
@@ -20,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from .index import RunIndex
 from .read import (acceptance_status, budget_summary, report_status,
                    run_summary, video_detail, video_rows)
+from .tasks import TaskError, TaskManager, TaskStore
 from .safe import BVID_RE, UnsafeRunPath, ensure_safe_run
 from ..asr import transcript_state
 from ..metrics.a8l import compute as compute_a8l
@@ -44,7 +46,8 @@ def _read_token(path: Path) -> str:
 
 def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
                static_dir: Path | None = None, token: str | None = None,
-               test_mode: bool = False, gui_dir: Path | None = None) -> FastAPI:
+               test_mode: bool = False, gui_dir: Path | None = None,
+               task_stub: bool = False) -> FastAPI:
     runs_dir = Path(runs_dir) if runs_dir else ROOT / "data" / "runs"
     state_dir = Path(state_dir) if state_dir else ROOT / "state"
     gui_dir = Path(gui_dir) if gui_dir else ROOT / "data" / "gui"
@@ -60,11 +63,20 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
     app.state.gui_dir = gui_dir
     reviews = ReviewStore(gui_dir)
     app.state.reviews = reviews
+    task_store = TaskStore(state_dir / "tasks.sqlite")
+    tasks = TaskManager(task_store, runs_dir, state_dir, stub=task_stub)
+    app.state.task_store = task_store
+    app.state.tasks = tasks
 
     @app.exception_handler(UnsafeRunPath)
     async def _unsafe_path(request: Request, exc: UnsafeRunPath):
         return JSONResponse({"error": {"code": "unsafe_path", "message": str(exc)}},
                             status_code=403)
+
+    @app.exception_handler(TaskError)
+    async def _task_error(request: Request, exc: TaskError):
+        return JSONResponse({"error": {"code": exc.code, "message": str(exc)}},
+                            status_code=exc.status)
 
     @app.exception_handler(ReviewError)
     async def _review_error(request: Request, exc: ReviewError):
@@ -138,7 +150,7 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
 
     @app.get("/api/health")
     def health() -> dict:
-        return {"ok": True, "w1": True, "readonly": True}
+        return {"ok": True, "w1": True, "w3": True, "readonly": False}
 
     @app.get("/api/session")
     def session(request: Request, response: Response, token: str = "") -> dict:
@@ -147,7 +159,7 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
             raise HTTPException(status_code=401, detail="访问令牌无效")
         response.set_cookie("bili_radar_token", app.state.token, httponly=True,
                             samesite="strict", path="/")
-        return {"ok": True, "readonly": True}
+        return {"ok": True, "readonly": False, "w3": True}
 
     def review_state(run_id: str, path: Path, bvid: str) -> str:
         language = reviews.latest(run_id, "language", bvid)
@@ -172,6 +184,80 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
                 Run(path), reviews, video_rows(run_id, path))
         except Exception:
             return
+
+    @app.post("/api/runs")
+    def create_run(request: Request, payload: dict = Body(...)) -> dict:
+        mode = str(payload.get("mode") or "keyword")
+        params = dict(payload)
+        params.pop("mode", None)
+        task = tasks.new_run(mode, params, request.headers.get("idempotency-key") or None)
+        index.rebuild()
+        return {"run_id": task["run_id"], "task": task}
+
+    @app.get("/api/tasks")
+    def list_tasks(limit: int = 50) -> dict:
+        return {"tasks": task_store.list(limit=max(1, min(int(limit), 200)))}
+
+    @app.post("/api/tasks")
+    def create_task(request: Request, payload: dict = Body(...)) -> dict:
+        run_id = str(payload.get("run_id") or "")
+        task_type = str(payload.get("type") or "pipeline")
+        params = dict(payload.get("params") or {})
+        task = tasks.new_task(run_id, task_type, params,
+                              request.headers.get("idempotency-key") or None)
+        return {"task": task}
+
+    @app.get("/api/tasks/{task_id}")
+    def get_task(task_id: str) -> dict:
+        task = task_store.get(task_id)
+        if not task:
+            raise HTTPException(status_code=404, detail="任务不存在")
+        return task
+
+    @app.post("/api/tasks/{task_id}/cancel")
+    def cancel_task(task_id: str) -> dict:
+        return tasks.cancel(task_id)
+
+    @app.post("/api/tasks/{task_id}/resume")
+    def resume_task(task_id: str, request: Request) -> dict:
+        return tasks.resume(task_id, request.headers.get("idempotency-key") or None)
+
+    @app.get("/api/tasks/{task_id}/events")
+    def task_events(task_id: str, request: Request):
+        if not task_store.get(task_id):
+            raise HTTPException(status_code=404, detail="任务不存在")
+        try:
+            after = int(request.headers.get("last-event-id") or request.query_params.get("after") or 0)
+        except ValueError:
+            after = 0
+
+        def stream():
+            nonlocal after
+            idle = 0
+            while True:
+                events = task_store.events(task_id, after)
+                for event in events:
+                    after = int(event["id"])
+                    yield (f"id: {after}\nevent: {event['event']}\n"
+                           f"data: {json.dumps(event['data'], ensure_ascii=False)}\n\n")
+                task = task_store.get(task_id)
+                if (task and task["status"] in {"succeeded", "failed", "canceled", "interrupted"}
+                        and not events):
+                    yield (f"event: end\ndata: "
+                           f"{json.dumps({'status': task['status']}, ensure_ascii=False)}\n\n")
+                    break
+                idle += 1
+                if idle > 600:
+                    break
+                time.sleep(0.25)
+
+        return StreamingResponse(stream(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache",
+                                          "X-Accel-Buffering": "no"})
+
+    @app.get("/api/state/limits")
+    def state_limits() -> dict:
+        return {"budget": budget_summary(state_dir), "active_tasks": len(task_store.active())}
 
     @app.get("/api/runs")
     def list_runs(limit: int = 100, offset: int = 0) -> dict:

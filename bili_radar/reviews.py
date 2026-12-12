@@ -41,42 +41,55 @@ class _RunFileLock:
     def _open_locked(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         handle = self.path.open("a+b")
-        handle.seek(0, os.SEEK_END)
-        if handle.tell() == 0:
-            handle.write(b"\0")
-            handle.flush()
-        handle.seek(0)
-        if fcntl is not None:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        else:
-            while True:
-                try:
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError:
-                    time.sleep(0.02)
-        self.handle = handle
+        try:
+            handle.seek(0, os.SEEK_END)
+            if handle.tell() == 0:
+                handle.write(b"\0")
+                handle.flush()
+            handle.seek(0)
+            if fcntl is not None:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            else:
+                while True:
+                    try:
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError:
+                        time.sleep(0.02)
+            self.handle = handle
+        except BaseException:
+            try:
+                handle.close()
+            finally:
+                self.handle = None
+            raise
 
     def __enter__(self):
         self.thread_lock.acquire()
-        if self.depth == 0:
-            self._open_locked()
-        self.depth += 1
+        try:
+            if self.depth == 0:
+                self._open_locked()
+            self.depth += 1
+        except BaseException:
+            self.thread_lock.release()
+            raise
         return self
 
     def __exit__(self, *exc):
-        self.depth -= 1
-        if self.depth == 0 and self.handle is not None:
-            try:
-                if fcntl is not None:
-                    fcntl.flock(self.handle.fileno(), fcntl.LOCK_UN)
-                else:
-                    self.handle.seek(0)
-                    msvcrt.locking(self.handle.fileno(), msvcrt.LK_UNLCK, 1)
-            finally:
-                self.handle.close()
-                self.handle = None
-        self.thread_lock.release()
+        try:
+            self.depth -= 1
+            if self.depth == 0 and self.handle is not None:
+                try:
+                    if fcntl is not None:
+                        fcntl.flock(self.handle.fileno(), fcntl.LOCK_UN)
+                    else:
+                        self.handle.seek(0)
+                        msvcrt.locking(self.handle.fileno(), msvcrt.LK_UNLCK, 1)
+                finally:
+                    self.handle.close()
+                    self.handle = None
+        finally:
+            self.thread_lock.release()
         return False
 
 

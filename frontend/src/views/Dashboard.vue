@@ -1,24 +1,110 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
-import { a8lLabel, api, type RunSummary } from '../api'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { a8lLabel, api, type RunSummary, type TaskSummary } from '../api'
 
 type Response = { runs: RunSummary[]; budget: { used: number; daily_limit: number; remaining: number; stopped: boolean; stop_reason: string | null } }
+type TaskResponse = { task: TaskSummary; run_id?: string }
 const data = ref<Response | null>(null)
 const error = ref('')
 const loading = ref(true)
+const creating = ref(false)
+const formError = ref('')
+const task = ref<TaskSummary | null>(null)
+const tasks = ref<TaskSummary[]>([])
+let source: EventSource | null = null
+let idempotencyKey = ''
+const form = reactive({ mode: 'keyword' as 'keyword' | 'ranking', keyword: '', days: 30, limit: 10, rid: 0 })
+const active = computed(() => task.value && ['queued', 'running'].includes(task.value.status))
 
 async function load() {
   loading.value = true
   error.value = ''
   try {
     data.value = await api<Response>('/api/runs')
+    tasks.value = (await api<{ tasks: TaskSummary[] }>('/api/tasks')).tasks
+    const saved = localStorage.getItem('bili-radar-last-task')
+    if (saved && !task.value) await watchTask(saved)
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
     loading.value = false
   }
 }
-onMounted(load)
+
+function closeSource() {
+  source?.close()
+  source = null
+}
+
+async function watchTask(taskId: string) {
+  closeSource()
+  try {
+    task.value = await api<TaskSummary>(`/api/tasks/${taskId}`)
+  } catch {
+    localStorage.removeItem('bili-radar-last-task')
+    return
+  }
+  localStorage.setItem('bili-radar-last-task', taskId)
+  if (!['queued', 'running'].includes(task.value!.status)) return
+  source = new EventSource(`/api/tasks/${taskId}/events`)
+  const apply = (payload: any) => {
+    if (!task.value) return
+    task.value = { ...task.value, ...payload }
+  }
+  for (const name of ['progress', 'succeeded', 'failed', 'canceled', 'end']) {
+    source.addEventListener(name, (event) => {
+      try { apply(JSON.parse((event as MessageEvent).data)) } catch { /* ignore malformed */ }
+      if (['succeeded', 'failed', 'canceled', 'end'].includes(name)) {
+        closeSource()
+        load()
+      }
+    })
+  }
+}
+
+async function createTask() {
+  if (creating.value) return
+  formError.value = ''
+  if (form.mode === 'keyword' && !form.keyword.trim()) {
+    formError.value = '请输入关键词'
+    return
+  }
+  if (!idempotencyKey) idempotencyKey = crypto.randomUUID()
+  creating.value = true
+  try {
+    const payload = form.mode === 'keyword'
+      ? { mode: 'keyword', keyword: form.keyword.trim(), days: form.days, limit: form.limit }
+      : { mode: 'ranking', rid: form.rid, limit: form.limit }
+    const result = await api<TaskResponse>('/api/runs', {
+      method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(payload),
+    })
+    idempotencyKey = ''
+    await watchTask(result.task.task_id)
+    await load()
+  } catch (e) {
+    formError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    creating.value = false
+  }
+}
+
+async function cancelTask() {
+  if (!task.value) return
+  task.value = await api<TaskSummary>(`/api/tasks/${task.value.task_id}/cancel`, { method: 'POST' })
+  closeSource()
+  await load()
+}
+
+async function resumeTask() {
+  if (!task.value) return
+  const result = await api<{ task: TaskSummary }>(`/api/tasks/${task.value.task_id}/resume`, { method: 'POST' })
+  await watchTask(result.task.task_id)
+}
+
+const phaseLabel: Record<string, string> = {
+  queued: '排队', discover: '发现', fetch: '采集', transcribe: '转写',
+  done: '完成', blocked: '预算/拦截', failed: '失败', canceled: '已取消', interrupted: '已中断',
+}
 
 function modeLabel(run: RunSummary) {
   if (run.mode !== 'ranking') return '关键词'
@@ -34,18 +120,57 @@ function coverageLabel(run: RunSummary) {
   }
   return `${c.returned ?? '—'} 返回 / ${c.candidate_count ?? '—'} 候选 / ${c.selected_count ?? '—'} 入选`
 }
+onMounted(load)
+onUnmounted(closeSource)
 </script>
 
 <template>
   <div>
     <header class="page-head">
       <div>
-        <p class="eyebrow">M1–M4 已签收</p>
+        <p class="eyebrow">M1–M4 已签收 · W3 任务执行</p>
         <h1>研究任务中心</h1>
-        <p class="muted">本地只读工作台 · 浏览历史运行、报告与视频分析</p>
+        <p class="muted">新建关键词/排行榜研究 · 后台执行 discover → fetch → transcribe</p>
       </div>
       <button class="btn ghost" @click="load">刷新</button>
     </header>
+
+    <section v-if="data" class="panel create-panel">
+      <div class="panel-head"><h2>新建研究</h2><span class="muted">预算 {{ data.budget.used }}/{{ data.budget.daily_limit }}</span></div>
+      <div class="create-row">
+        <div class="choice-row">
+          <button class="choice" :class="{ selected: form.mode === 'keyword' }" @click="form.mode = 'keyword'">关键词</button>
+          <button class="choice" :class="{ selected: form.mode === 'ranking' }" @click="form.mode = 'ranking'">排行榜</button>
+        </div>
+        <input v-if="form.mode === 'keyword'" v-model="form.keyword" class="input" placeholder="例如：AI 编程" @keyup.enter="createTask" />
+        <select v-else v-model.number="form.rid" class="input">
+          <option :value="0">全站排行榜</option>
+          <option :value="1">动画</option>
+          <option :value="36">科技</option>
+        </select>
+        <label v-if="form.mode === 'keyword'" class="small-label">天数 <input v-model.number="form.days" type="number" min="1" max="365" class="mini" /></label>
+        <label class="small-label">条数 <input v-model.number="form.limit" type="number" min="1" max="10" class="mini" /></label>
+        <button class="btn" :disabled="creating" @click="createTask">{{ creating ? '创建中…' : '开始研究' }}</button>
+      </div>
+      <p v-if="formError" class="notice error">{{ formError }}</p>
+      <p v-if="data.budget.stopped" class="notice error">预算/平台拦截：{{ data.budget.stop_reason }}</p>
+    </section>
+
+    <section v-if="task" class="panel task-panel">
+      <div class="panel-head">
+        <h2>当前任务</h2>
+        <span class="pill" :class="task.status === 'succeeded' ? 'good' : ['failed', 'canceled'].includes(task.status) ? 'bad' : 'warn'">{{ task.status }}</span>
+      </div>
+      <p class="mono small">{{ task.task_id }} · {{ task.run_id }}</p>
+      <div class="progress-track"><div class="progress-bar" :style="{ width: `${Math.round((task.progress || 0) * 100)}%` }"></div></div>
+      <p class="muted">{{ phaseLabel[task.phase] || task.phase }} · {{ Math.round((task.progress || 0) * 100) }}%
+        <span v-if="task.error"> · {{ task.error }}</span></p>
+      <div class="row-actions">
+        <button v-if="active" class="btn ghost" @click="cancelTask">取消</button>
+        <button v-if="['failed', 'canceled', 'interrupted'].includes(task.status)" class="btn" @click="resumeTask">恢复</button>
+        <RouterLink v-if="task.status === 'succeeded'" class="btn" :to="`/runs/${task.run_id}`">打开运行</RouterLink>
+      </div>
+    </section>
 
     <div v-if="loading" class="grid cards">
       <div class="card skeleton" v-for="i in 4" :key="i"></div>
@@ -57,53 +182,27 @@ function coverageLabel(run: RunSummary) {
     </div>
     <template v-else-if="data">
       <section class="stats">
-        <div class="stat">
-          <span>任务</span>
-          <strong>{{ data.runs.length }}</strong>
-          <small>历史运行</small>
-        </div>
-        <div class="stat">
-          <span>今日请求</span>
-          <strong>{{ data.budget.used }}<em>/{{ data.budget.daily_limit }}</em></strong>
-          <small>{{ data.budget.stopped ? '已停止：' + data.budget.stop_reason : '剩余 ' + data.budget.remaining }}</small>
-        </div>
-        <div class="stat">
-          <span>待分析</span>
-          <strong>{{ data.runs.reduce((n, r) => n + (r.counts.pending || 0), 0) }}</strong>
-          <small>W1 只读展示</small>
-        </div>
-        <div class="stat">
-          <span>A8-L</span>
-          <strong class="muted-strong">W2</strong>
-          <small>复核模块接入后计算</small>
-        </div>
+        <div class="stat"><span>任务</span><strong>{{ data.runs.length }}</strong><small>历史运行</small></div>
+        <div class="stat"><span>今日请求</span><strong>{{ data.budget.used }}<em>/{{ data.budget.daily_limit }}</em></strong><small>{{ data.budget.stopped ? '已停止：' + data.budget.stop_reason : '剩余 ' + data.budget.remaining }}</small></div>
+        <div class="stat"><span>待分析</span><strong>{{ data.runs.reduce((n, r) => n + (r.counts.pending || 0), 0) }}</strong><small>W1 只读展示</small></div>
+        <div class="stat"><span>A8-L</span><strong class="muted-strong">W2</strong><small>复核模块已签收</small></div>
       </section>
 
       <section class="section">
-        <div class="section-head">
-          <h2>最近研究</h2>
-          <span class="muted">{{ data.runs.length }} 个运行</span>
-        </div>
+        <div class="section-head"><h2>最近研究</h2><span class="muted">{{ data.runs.length }} 个运行</span></div>
         <div v-if="!data.runs.length" class="state empty">
-          <strong>还没有研究运行</strong>
-          <p>W1 先浏览历史运行；新建研究将在 W3 接入。</p>
+          <strong>还没有研究运行</strong><p>使用上方表单创建第一个关键词或排行榜研究。</p>
         </div>
         <div v-else class="run-list">
           <article v-for="run in data.runs" :key="run.run_id" class="run-card">
             <div class="run-main">
-              <div class="run-title-row">
-                <span class="badge">{{ modeLabel(run) }}</span>
-                <code class="run-id">{{ run.run_id }}</code>
-              </div>
+              <div class="run-title-row"><span class="badge">{{ modeLabel(run) }}</span><code class="run-id">{{ run.run_id }}</code></div>
               <h3>{{ run.mode === 'ranking' ? '排行榜快照研究' : String(run.query.keyword || '关键词研究') }}</h3>
               <p class="muted">{{ coverageLabel(run) }} · {{ run.snapshot_at || run.created_at || '时间未知' }}</p>
               <div class="chips">
-                <span>视频 {{ run.counts.videos }}</span>
-                <span>通过 {{ run.counts.accepted }}</span>
-                <span>A1 {{ run.metrics.a1 }}/{{ run.metrics.videos }}</span>
-                <span>A4 {{ run.metrics.a4 }}/{{ run.metrics.videos }}</span>
-                <span>A8 {{ run.metrics.a8 }}/{{ run.metrics.videos }}</span>
-                <span class="warn">A8-L {{ a8lLabel(run) }}</span>
+                <span>视频 {{ run.counts.videos }}</span><span>通过 {{ run.counts.accepted }}</span>
+                <span>A1 {{ run.metrics.a1 }}/{{ run.metrics.videos }}</span><span>A4 {{ run.metrics.a4 }}/{{ run.metrics.videos }}</span>
+                <span>A8 {{ run.metrics.a8 }}/{{ run.metrics.videos }}</span><span class="warn">A8-L {{ a8lLabel(run) }}</span>
               </div>
             </div>
             <div class="run-actions">

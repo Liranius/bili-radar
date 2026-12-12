@@ -125,9 +125,12 @@ def test_budget_precheck_and_partial_discovery(monkeypatch):
         response = client.post("/api/runs", json={"mode": "keyword", "keyword": "blocked"})
         assert response.status_code == 409
         assert list((tmp / "runs").glob("*")) == []
-        LimitStore(tmp / "state" / "limits.json").reset() if hasattr(LimitStore, "reset") else None
+        (tmp / "state" / "limits.json").unlink(missing_ok=True)
+        LimitStore(tmp / "state" / "limits.json").consume(300)
+        assert client.post("/api/runs", json={"mode": "keyword", "keyword": "full"}).status_code == 409
+        assert list((tmp / "runs").glob("*")) == []
 
-        # 清除停止状态（测试辅助：直接写空限额文件）
+        # 清除预算状态（测试辅助：直接写空限额文件）
         (tmp / "state" / "limits.json").unlink(missing_ok=True)
         class FakeClient:
             stats = {"requests": 2}

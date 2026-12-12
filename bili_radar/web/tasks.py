@@ -298,9 +298,9 @@ class TaskManager:
 
     def _check_budget(self) -> None:
         budget = budget_summary(self.state_dir)
-        if budget.get("stopped"):
-            raise TaskError(f"预算/平台已停止：{budget.get('stop_reason') or 'stopped'}",
-                            "budget_blocked", 409)
+        if budget.get("stopped") or int(budget.get("remaining") or 0) <= 0:
+            reason = budget.get("stop_reason") or "daily_budget"
+            raise TaskError(f"预算/平台已停止：{reason}", "budget_blocked", 409)
 
     @staticmethod
     def _frozen(run: Run) -> bool:

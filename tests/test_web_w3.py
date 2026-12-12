@@ -242,3 +242,25 @@ def test_cancel_running_task_does_not_become_success():
         assert client.get(f"/api/tasks/{task['task_id']}").json()["status"] == "canceled"
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_create_task_for_existing_run_and_idempotency():
+    tmp = ROOT / "data" / "_test_w3_existing_task"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _app(tmp)
+        created = client.post("/api/runs", json={"mode": "keyword", "keyword": "existing"}).json()
+        run_id = created["run_id"]
+        assert _wait(client, created["task"]["task_id"])["status"] == "succeeded"
+        first = client.post("/api/tasks", json={"run_id": run_id, "type": "discover", "params": {}},
+                            headers={"Idempotency-Key": "existing-task"})
+        assert first.status_code == 200
+        task_id = first.json()["task"]["task_id"]
+        assert _wait(client, task_id)["status"] == "succeeded"
+        second = client.post("/api/tasks", json={"run_id": run_id, "type": "discover", "params": {}},
+                             headers={"Idempotency-Key": "existing-task"})
+        assert second.status_code == 200
+        assert second.json()["task"]["task_id"] == task_id
+        assert client.post("/api/tasks", json={"run_id": "../../bad", "type": "discover"}).status_code == 400
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

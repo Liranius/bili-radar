@@ -733,6 +733,11 @@ class TaskManager:
                                          requests=result["requests"])
                 result["fetch"] = summary
                 result["selected"] = int(summary.get("count") or result["selected"])
+                for item in summary.get("results") or []:
+                    if item.get("status") == "failed":
+                        result["retryable"].append({"bvid": item.get("bvid"),
+                                                    "stage": "fetch",
+                                                    "reason": item.get("error") or "fetch_failed"})
                 if not success:
                     result["degraded"].append("fetch_no_material")
                 self._phase(task_id, "fetch", 0.7)

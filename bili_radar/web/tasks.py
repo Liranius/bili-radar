@@ -679,10 +679,23 @@ class TaskManager:
             payload = run.read_json("videos.json", {}) or {}
             videos = payload.get("videos") or []
             if not videos:
-                result["status"] = "empty"
-                result["degraded"].append("empty_snapshot")
+                current_coverage = payload.get("coverage") or {}
+                value = str(current_coverage.get("value") or "")
+                stop = str(current_coverage.get("stop_reason") or "")
+                if not frozen and value == "queued":
+                    result.update(status="failed", degraded=["not_discovered"])
+                    set_requests()
+                    raise TaskStopped("not_discovered", "运行尚未完成发现，不能执行采集或转写",
+                                      result, phase="failed")
+                if value == "empty" or (value == "complete" and stop in {"", "natural_end"}):
+                    result["status"] = "empty"
+                    result["degraded"].append("empty_snapshot")
+                    set_requests()
+                    return result
+                result.update(status="failed", degraded=[stop or "zero_candidates"])
                 set_requests()
-                return result
+                raise TaskStopped(stop or "zero_candidates", "运行没有可用视频", result,
+                                  phase="failed")
 
             if task["type"] in {"pipeline", "fetch"}:
                 started = time.time()

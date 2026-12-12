@@ -794,3 +794,35 @@ def test_real_web_service_exit_and_immediate_restart():
                 process.kill()
                 process.wait(timeout=5)
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_queued_placeholder_cannot_be_treated_as_empty(monkeypatch):
+    import bili_radar.web.tasks as task_module
+
+    tmp = ROOT / "data" / "_test_w3_placeholder"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _client(tmp)
+        run = Run.create(tmp / "runs", "占位", {"mode": "keyword", "keyword": "placeholder"})
+        query = {"mode": "keyword", "source": "keyword", "keyword": "placeholder", "limit": 10}
+        run.write_json("manifest.json", {"run_id": run.path.name, "query": query})
+        run.write_json("videos.json", {"query": query, "coverage": {"value": "queued"},
+                                      "videos": []})
+
+        class FakeClient:
+            stats = {"requests": 0}
+
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(task_module, "BiliClient", FakeClient)
+        task = client.post("/api/tasks", json={"run_id": run.path.name, "type": "fetch"}).json()["task"]
+        final = _wait(client, task["task_id"])
+        assert final["status"] == "failed"
+        assert final["phase"] == "failed"
+        assert "尚未完成发现" in final["error"]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

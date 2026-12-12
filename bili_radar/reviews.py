@@ -149,7 +149,16 @@ class ReviewStore:
             latest_revision = int(revisions[-1].get("revision") or 0) if revisions else 0
             if expected_revision is not None and expected_revision != latest_revision:
                 raise ReviewConflict(f"复核已更新（当前 revision={latest_revision}）")
-            page = max(1, int(payload.get("page") or 1))
+            raw_page = payload.get("page")
+            if raw_page is None:
+                page = 1
+            else:
+                try:
+                    page = int(raw_page)
+                except (TypeError, ValueError):
+                    raise ReviewError("分 P 必须为正整数") from None
+                if page < 1:
+                    raise ReviewError("分 P 必须为正整数")
             record = dict(payload)
             record.update({"run_id": run_id, "bvid": bvid, "kind": kind,
                            "page": page, "reviewer": str(payload.get("reviewer") or "local-user"),
@@ -192,6 +201,26 @@ class ReviewStore:
         if not pages and page != 1:
             raise ReviewError("分 P 不存在")
         return transcript, pages, duration
+
+    def _child_page(self, item: dict, top_page: int, pages: dict[int, float]) -> int:
+        raw = item.get("page")
+        if raw is None:
+            return top_page
+        try:
+            page = int(raw)
+        except (TypeError, ValueError):
+            raise ReviewError("子记录分 P 必须为正整数") from None
+        if page < 1 or (pages and page not in pages):
+            raise ReviewError("子记录分 P 不存在")
+        if page != top_page:
+            raise ReviewError("子记录分 P 与顶层分 P 不一致")
+        return page
+
+    def validate_payload(self, kind: str, payload: dict, run_path: Path, bvid: str) -> None:
+        record = dict(payload)
+        record.setdefault("page", 1)
+        record.setdefault("bvid", bvid)
+        self._validate(kind, record, run_path, bvid)
 
     def _segments_for(self, transcript: dict, page: int, start: float, end: float) -> str:
         texts = []
@@ -254,14 +283,16 @@ class ReviewStore:
             for item in corrections:
                 if not isinstance(item, dict) or not item.get("corrected"):
                     raise ReviewError("校订记录缺少 corrected")
+                child_page = self._child_page(item, int(record.get("page") or 1), pages)
+                child_duration = pages.get(child_page) or duration
                 try:
                     start, end = float(item.get("start_s")), float(item.get("end_s"))
                 except (TypeError, ValueError):
                     raise ReviewError("校订时间格式错误") from None
-                if start < 0 or end <= start or (duration and end > duration + 0.01):
+                if start < 0 or end <= start or (child_duration and end > child_duration + 0.01):
                     raise ReviewError("校订时间超出分 P 时长")
                 source_text = self._norm(item.get("asr") or "")
-                actual = self._norm(self._segments_for(transcript, int(record.get("page") or 1), start, end))
+                actual = self._norm(self._segments_for(transcript, child_page, start, end))
                 if not source_text or source_text not in actual:
                     raise ReviewError("校订原句无法对应文稿")
             clips = record.get("clips") or []
@@ -270,11 +301,13 @@ class ReviewStore:
             for clip in clips:
                 if not isinstance(clip, dict) or clip.get("result") not in {"material", "match", "missing"}:
                     raise ReviewError("抽听片段判定非法")
+                child_page = self._child_page(clip, int(record.get("page") or 1), pages)
+                child_duration = pages.get(child_page) or duration
                 try:
                     start, end = float(clip.get("start_s")), float(clip.get("end_s"))
                 except (TypeError, ValueError):
                     raise ReviewError("抽听片段时间格式错误") from None
-                if start < 0 or end <= start or (duration and end > duration + 0.01):
+                if start < 0 or end <= start or (child_duration and end > child_duration + 0.01):
                     raise ReviewError("抽听片段超出分 P 时长")
         else:
             raise ReviewError("未知复核类型")

@@ -377,3 +377,75 @@ def test_invalid_reviews_are_rejected_without_mutation():
         assert current_rank8["quality"]["revision"] == rank8["quality"]["revision"]
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+def test_invalid_child_pages_do_not_change_a8l():
+    tmp = ROOT / "data" / "_test_w2_child_pages"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        client = _client(tmp)
+        assert client.post(f"/api/runs/{M4}/reviews/import").status_code == 200
+        reviews = client.get(f"/api/runs/{M4}/reviews").json()["reviews"]
+        rank8 = next(item for item in reviews if item["rank"] == 8)
+        revision = rank8["quality"]["revision"]
+        pending = {"classification": "L", "status": "pending", "page": 1,
+                   "clips": [], "corrections": [], "basis": "pending"}
+        response = client.put(f"/api/runs/{M4}/reviews/transcript/{RANK_8}",
+                              json=pending, headers={"If-Match": str(revision)})
+        assert response.status_code == 200
+        pending_revision = response.json()["record"]["revision"]
+        assert response.json()["a8l"]["numerator"] == 3
+        events = (tmp / "gui" / M4 / "reviews" / "events.jsonl").read_text(encoding="utf-8").splitlines()
+        base = {"classification": "L", "status": "pass", "page": 1,
+                "clips": [], "corrections": [], "basis": "invalid"}
+        assert client.put(f"/api/runs/{M4}/reviews/transcript/{RANK_8}",
+                          json={**base, "page": 0}, headers={"If-Match": str(pending_revision)}).status_code == 400
+        assert client.put(f"/api/runs/{M4}/reviews/transcript/{RANK_8}",
+                          json={**base, "clips": [{"id": "x", "page": 999, "start_s": 0, "end_s": 1, "result": "match"}]},
+                          headers={"If-Match": str(pending_revision)}).status_code == 400
+        assert client.put(f"/api/runs/{M4}/reviews/transcript/{RANK_8}",
+                          json={**base, "corrections": [{"page": 999, "start_s": 0, "end_s": 3.72,
+                                                         "asr": archive_field("rawSegment"), "corrected": "x"}]},
+                          headers={"If-Match": str(pending_revision)}).status_code == 400
+        after = client.get(f"/api/runs/{M4}/reviews").json()["reviews"]
+        current = next(item for item in after if item["rank"] == 8)["quality"]
+        assert current["revision"] == pending_revision and current["status"] == "pending"
+        assert client.get(f"/api/runs/{M4}/metrics/a8l").json()["numerator"] == 3
+        assert len((tmp / "gui" / M4 / "reviews" / "events.jsonl").read_text(encoding="utf-8").splitlines()) == len(events)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+def test_import_rejects_bidirectional_conflicts():
+    import pytest
+    from bili_radar.review_import import import_m4
+    from bili_radar.reviews import ReviewStore
+    from bili_radar.run import Run
+
+    tmp = ROOT / "data" / "_test_w2_conflicts"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        a8l_data = json.loads((ROOT / "data" / "private-acceptance" / "M4-20261205" / "M4-A8-L-recalculation.json").read_text(encoding="utf-8"))
+        for record in a8l_data["records"]:
+            if record.get("rank") == 8:
+                record["in_A8_L_numerator"] = False
+        changed_a8l = tmp / "a8l.json"
+        changed_a8l.parent.mkdir(parents=True)
+        changed_a8l.write_text(json.dumps(a8l_data, ensure_ascii=False), encoding="utf-8")
+        store = ReviewStore(tmp / "gui")
+        with pytest.raises(ValueError):
+            import_m4(Run(ROOT / "data" / "runs" / M4), store, a8l_path=changed_a8l)
+        assert not (tmp / "gui").exists() or not list((tmp / "gui").rglob("*.json"))
+
+        shutil.rmtree(tmp, ignore_errors=True)
+        review_data = json.loads((ROOT / "data" / "private-acceptance" / "M4-20261205" / "M4-P1-review.json").read_text(encoding="utf-8"))
+        for record in review_data["records"]:
+            if record.get("rank") == 2:
+                record["classification"] = "M"
+                record["language_span"] = [0, 171]
+        changed_review = tmp / "review.json"
+        changed_review.parent.mkdir(parents=True)
+        changed_review.write_text(json.dumps(review_data, ensure_ascii=False), encoding="utf-8")
+        with pytest.raises(ValueError):
+            import_m4(Run(ROOT / "data" / "runs" / M4), store, review_path=changed_review)
+        assert not (tmp / "gui").exists() or not list((tmp / "gui").rglob("*.json"))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

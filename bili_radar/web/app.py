@@ -241,6 +241,7 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
             number = int(page.get("page") or 1)
             if (path / "audio" / f"{bvid}-p{number}.m4a").is_file():
                 pages.append({"page": number,
+                              "duration_s": float(page.get("duration_s") or 0),
                               "url": f"/api/runs/{run_id}/videos/{bvid}/audio?page={number}"})
         detail["audio"] = {"pages": pages}
         return detail
@@ -301,7 +302,8 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
         size = file.stat().st_size
         range_header = request.headers.get("range") if request else None
         if not range_header:
-            return FileResponse(file, media_type="audio/mp4", filename=file.name)
+            return Response(content=file.read_bytes(), media_type="audio/mp4",
+                            headers={"Accept-Ranges": "bytes"})
         try:
             unit, raw = range_header.split("=", 1)
             start_s, end_s = raw.split("-", 1)
@@ -320,21 +322,13 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
             raise HTTPException(status_code=416, detail="Range 超出文件")
         length = end - start + 1
 
-        def chunks():
-            with file.open("rb") as handle:
-                handle.seek(start)
-                remaining = length
-                while remaining > 0:
-                    data = handle.read(min(64 * 1024, remaining))
-                    if not data:
-                        break
-                    remaining -= len(data)
-                    yield data
-
-        return StreamingResponse(chunks(), status_code=206, media_type="audio/mp4",
-                                 headers={"Content-Range": f"bytes {start}-{end}/{size}",
-                                          "Accept-Ranges": "bytes",
-                                          "Content-Length": str(length)})
+        with file.open("rb") as handle:
+            handle.seek(start)
+            payload = handle.read(length)
+        return Response(content=payload, status_code=206, media_type="audio/mp4",
+                        headers={"Content-Range": f"bytes {start}-{end}/{size}",
+                                 "Accept-Ranges": "bytes",
+                                 "Content-Length": str(len(payload))})
 
     @app.get("/api/runs/{run_id}/reviews")
     def list_reviews(run_id: str) -> dict:

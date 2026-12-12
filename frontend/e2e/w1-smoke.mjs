@@ -109,8 +109,18 @@ if (tailTime <= 700) throw new Error(`tail correction did not seek: ${tailTime}`
 await page.screenshot({ path: path.join(shots, 'review-rank8.png'), fullPage: true })
 await page.getByRole('button', { name: '保存质量复核' }).click()
 await page.waitForSelector('text=质量复核已保存')
+await page.getByRole('button', { name: '2. 质量复核' }).click()
 await page.waitForSelector('text=原始抽听片段')
 if (await page.locator('.clip-row').count() !== 5) throw new Error('clips lost after no-op save')
+
+// 切到 N 类视频：质量复核必须关闭且不能提前展示 ASR
+await page.evaluate(() => { location.hash = `#/runs/${privateRefs.m4}/reviews/${privateRefs.m4Video2}` })
+await page.waitForSelector(`text=${privateRefs.secondTitlePrefix}`)
+await page.waitForSelector('text=1. 语言分类')
+if (!(await page.getByRole('button', { name: '2. 质量复核' }).isDisabled())) {
+  throw new Error('quality tab should be disabled for N video')
+}
+if (await page.locator('.transcript-picker').count()) throw new Error('ASR leaked for N video')
 
 // 视频页音频与文稿定位
 await page.evaluate(() => { location.hash = `#/runs/${privateRefs.m4}/videos/${privateRefs.m4Video3}` })

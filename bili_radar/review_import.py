@@ -27,9 +27,78 @@ def _windows(record: dict, duration: float = 0.0) -> list[dict]:
     duration = max(float(duration or 0), 1.0)
     return [
         {"label": "开头", "start_s": 0.0, "end_s": min(30.0, duration)},
-        {"label": "中段", "start_s": round(duration * 0.4, 2), "end_s": round(min(duration, duration * 0.6), 2)},
+        {"label": "中段", "start_s": round(duration * 0.4, 2),
+         "end_s": round(min(duration, duration * 0.6), 2)},
         {"label": "结尾", "start_s": max(0.0, duration - 30.0), "end_s": duration},
     ]
+
+
+def _quality_status(record: dict, review_record: dict) -> str:
+    explicit = review_record.get("quality_review") or record.get("quality_review")
+    if explicit is not None:
+        status = str(explicit)
+        if status not in {"pass", "fail", "pending"}:
+            raise ValueError(f"未知质量结论：{status}")
+        return status
+    if "frozen_run_and_quality_rules" in str(record.get("quality_review_source") or ""):
+        return "pass"
+    return "pending"
+
+
+def _check_consistency(record: dict, review_record: dict) -> None:
+    classification = str(record.get("classification") or "")
+    original_class = review_record.get("classification")
+    if original_class and str(original_class) != classification:
+        raise ValueError(f"原始分类 {original_class} 与派生分类 {classification} 不一致")
+    expected_denominator = classification in {"L", "M"}
+    if record.get("in_A8_L_denominator") is not None and bool(record["in_A8_L_denominator"]) != expected_denominator:
+        raise ValueError("分类与分母归属不一致")
+    status = _quality_status(record, review_record)
+    formal_a8 = bool(record.get("formal_A8"))
+    expected_numerator = expected_denominator and formal_a8 and status == "pass"
+    if record.get("in_A8_L_numerator") is not None and bool(record["in_A8_L_numerator"]) != expected_numerator:
+        raise ValueError("质量结论与分子归属不一致")
+    if status == "pass" and formal_a8 and not expected_denominator:
+        raise ValueError("非语言样本不应有分子归属")
+
+
+def _quality_payload(record: dict, review_record: dict, corrections_source: list[dict]) -> dict:
+    status = _quality_status(record, review_record)
+    clips = []
+    for item in review_record.get("clip_reviews") or []:
+        try:
+            clips.append({
+                "id": str(item.get("id") or ""),
+                "page": int(item.get("page") or 1),
+                "start_s": float(item.get("start_s")),
+                "end_s": float(item.get("end_s")),
+                "result": str(item.get("result") or ""),
+                "note": str(item.get("note") or ""),
+                "segment_numbers": list(item.get("segment_numbers") or []),
+            })
+        except (TypeError, ValueError):
+            raise ValueError("归档抽听片段格式错误") from None
+    corrections = []
+    for item in corrections_source:
+        note = str(item.get("reviewer_note") or "")
+        match = re.search(r"(?:其实是|原话是)[“\"]([^”\"]+)[”\"]", note)
+        corrected = match.group(1) if match else note
+        corrections.append({
+            "page": int(item.get("page") or 1),
+            "start_s": float(item.get("segment_start_s") or 0),
+            "end_s": float(item.get("segment_end_s") or 0),
+            "asr": str(item.get("asr_segment") or ""),
+            "corrected": corrected,
+            "basis": note,
+        })
+    return {
+        "classification": record.get("classification"),
+        "status": status,
+        "page": 1,
+        "clips": clips,
+        "corrections": corrections,
+        "basis": review_record.get("note") or str(record.get("quality_review_source") or "M4 归档"),
+    }
 
 
 def import_m4(run: Run, store: ReviewStore,
@@ -46,27 +115,16 @@ def import_m4(run: Run, store: ReviewStore,
     review_by_bvid = {str(item.get("bvid")): item for item in review.get("records") or []}
     video_by_bvid = {str(item.get("bvid")): item for item in
                      (run.read_json("videos.json", {}) or {}).get("videos") or []}
-    # 先校验原始质量结论与派生汇总不冲突，再写入任何 revision。
-    for record in a8l.get("records") or []:
-        if record.get("classification") not in {"L", "M"}:
-            continue
-        review_record = review_by_bvid.get(str(record.get("bvid") or ""), {})
-        explicit = review_record.get("quality_review") or record.get("quality_review")
-        if explicit is not None and str(explicit) not in {"pass", "fail", "pending"}:
-            raise ValueError(f"未知质量结论：{explicit}")
-        if explicit and record.get("in_A8_L_numerator") and str(explicit) != "pass":
-            raise ValueError(f"原始质量结论 {explicit} 与派生汇总不一致")
-
-    imported = {"language": 0, "quality": 0, "skipped": 0}
+    # 全量预校验：任何冲突/非法片段都在写入前失败，避免部分导入。
+    plan = []
     for record in a8l.get("records") or []:
         bvid = str(record.get("bvid") or "")
         if not bvid:
             continue
         video = video_by_bvid.get(bvid, {})
         review_record = review_by_bvid.get(bvid, {})
-        if store.latest(run.path.name, "language", bvid):
-            imported["skipped"] += 1
-        else:
+        _check_consistency(record, review_record)
+        if not store.latest(run.path.name, "language", bvid):
             classification = str(record.get("classification") or "U")
             fingerprints = {}
             if review_record.get("sha256"):
@@ -75,65 +133,35 @@ def import_m4(run: Run, store: ReviewStore,
                                or record.get("transcript_sha256"))
             if transcript_hash:
                 fingerprints["transcript_sha256"] = str(transcript_hash)
-            store.append(run.path.name, run.path, "language", bvid, {
+            payload = {
                 "classification": classification,
                 "page": 1,
                 "windows": _windows(review_record, float(video.get("duration_s") or 0)),
                 "language_span": review_record.get("language_span"),
                 "basis": review_record.get("note") or record.get("language_classification_source") or "M4 归档",
                 "reviewer": str(review.get("reviewer") or "M4-archive"),
-            }, fingerprints=fingerprints or None)
-            imported["language"] += 1
-        if record.get("classification") in {"L", "M"}:
-            if store.latest(run.path.name, "transcript", bvid):
-                imported["skipped"] += 1
-                continue
-            explicit_quality = review_record.get("quality_review") or record.get("quality_review")
-            if explicit_quality:
-                quality_status = str(explicit_quality)
-            elif "frozen_run_and_quality_rules" in str(record.get("quality_review_source") or ""):
-                quality_status = "pass"
-            else:
-                quality_status = "pending"
-            clips = []
-            for item in review_record.get("clip_reviews") or []:
-                try:
-                    clips.append({
-                        "id": str(item.get("id") or ""),
-                        "page": int(item.get("page") or 1),
-                        "start_s": float(item.get("start_s")),
-                        "end_s": float(item.get("end_s")),
-                        "result": str(item.get("result") or ""),
-                        "note": str(item.get("note") or ""),
-                        "segment_numbers": list(item.get("segment_numbers") or []),
-                    })
-                except (TypeError, ValueError):
-                    raise ValueError("归档抽听片段格式错误") from None
-            corrections = []
-            for item in a8l.get("corrections") or []:
-                if str(item.get("bvid") or "") != bvid and int(item.get("rank") or 0) != int(record.get("rank") or 0):
-                    continue
-                note = str(item.get("reviewer_note") or "")
-                match = re.search(r"(?:其实是|原话是)[“\"]([^”\"]+)[”\"]", note)
-                corrected = match.group(1) if match else note
-                corrections.append({
-                    "start_s": float(item.get("segment_start_s") or 0),
-                    "end_s": float(item.get("segment_end_s") or 0),
-                    "asr": str(item.get("asr_segment") or ""),
-                    "corrected": corrected,
-                    "basis": note,
-                })
+            }
+            store.validate_payload("language", payload, run.path, bvid)
+            plan.append(("language", bvid, payload, fingerprints or None))
+        if record.get("classification") in {"L", "M"} and not store.latest(run.path.name, "transcript", bvid):
+            corrections_source = [item for item in a8l.get("corrections") or []
+                                  if str(item.get("bvid") or "") == bvid
+                                  or int(item.get("rank") or 0) == int(record.get("rank") or 0)]
+            payload = _quality_payload(record, review_record, corrections_source)
             quality_fingerprints = {}
             if review_record.get("transcript_sha256") or record.get("transcript_sha256"):
                 quality_fingerprints["transcript_sha256"] = str(
                     review_record.get("transcript_sha256") or record.get("transcript_sha256"))
-            store.append(run.path.name, run.path, "transcript", bvid, {
-                "classification": record.get("classification"),
-                "status": quality_status,
-                "clips": clips,
-                "corrections": corrections,
-                "basis": review_record.get("note") or str(record.get("quality_review_source") or "M4 归档"),
-                "reviewer": str(review.get("reviewer") or "M4-archive"),
-            }, fingerprints=quality_fingerprints or None)
-            imported["quality"] += 1
+            store.validate_payload("transcript", payload, run.path, bvid)
+            plan.append(("transcript", bvid, payload, quality_fingerprints or None))
+
+    imported = {"language": 0, "quality": 0, "skipped": 0}
+    for kind, bvid, payload, fingerprints in plan:
+        store.append(run.path.name, run.path, kind, bvid, payload, fingerprints=fingerprints)
+        imported["language" if kind == "language" else "quality"] += 1
+    language_total = len(a8l.get("records") or [])
+    quality_total = sum(1 for record in a8l.get("records") or []
+                        if record.get("classification") in {"L", "M"})
+    imported["skipped"] = max(0, language_total - imported["language"]) + \
+                          max(0, quality_total - imported["quality"])
     return imported

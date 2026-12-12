@@ -37,6 +37,34 @@ const audioPages = computed(() => detail.value?.audio?.pages || [])
 const audioPage = ref(1)
 const pendingSeek = ref<number | null>(null)
 const audioUrl = computed(() => audioPages.value.find((item: any) => Number(item.page) === audioPage.value)?.url || '')
+const pageDurations = computed(() => {
+  const result: Record<number, number> = {}
+  for (const page of detail.value?.transcript?.pages || []) {
+    result[Number(page.page || 1)] = Number(page.duration_s || 0)
+  }
+  for (const page of audioPages.value) {
+    if (!result[Number(page.page || 1)]) result[Number(page.page || 1)] = Number(page.duration_s || 0)
+  }
+  return result
+})
+const savedLanguage = computed(() => language.value)
+const canQuality = computed(() => {
+  const classification = savedLanguage.value?.classification
+  return Boolean(detail.value && savedLanguage.value && ['L', 'M'].includes(classification))
+})
+
+function pageDuration(page: number): number {
+  return Number(pageDurations.value[Number(page)] || detail.value?.video?.duration_s || 1)
+}
+
+function setPage(page: number, resetWindows = true) {
+  const target = Math.max(1, Number(page) || 1)
+  audioPage.value = target
+  form.value.page = target
+  if (resetWindows && (!savedLanguage.value || Number(savedLanguage.value.page || 1) !== target)) {
+    form.value.windows = defaultWindows(pageDuration(target))
+  }
+}
 const classificationLabel: Record<string, string> = { L: '语言为主', M: '语言+非语言', N: '非语言', U: '待确认' }
 const statusLabel: Record<string, string> = {
   unreviewed: '未开始', in_progress: '分类中', pass: '达标', fail: '未达标',
@@ -89,16 +117,18 @@ async function loadDetail() {
     detail.value = data
     loadedRunId.value = targetRun
     loadedBvid.value = targetBvid
-    audioPage.value = Number(data.audio?.pages?.[0]?.page || 1)
-    currentTime.value = 0
+    activeTab.value = 'language'
     const row = rows.value.find((item: any) => item.bvid === targetBvid)
     const lang = row?.language
     const qual = row?.quality
-    const duration = Number(data?.video?.duration_s || 0)
+    const page = Number(lang?.page || data.audio?.pages?.[0]?.page || 1)
+    const duration = Number(pageDurations.value[page] || data?.video?.duration_s || 0)
+    audioPage.value = page
+    currentTime.value = 0
     form.value = {
       classification: lang?.classification || 'U',
       languageBasis: lang?.basis || '',
-      page: Number(lang?.page || 1),
+      page,
       windows: lang?.windows?.length ? JSON.parse(JSON.stringify(lang.windows)) : defaultWindows(duration),
       spanStart: Number(lang?.language_span?.[0] ?? 0),
       spanEnd: Number(lang?.language_span?.[1] ?? Math.round(duration)),
@@ -168,7 +198,7 @@ async function saveLanguage() {
 }
 
 async function saveQuality() {
-  if (!canSave()) return
+  if (!canSave() || !canQuality.value) return
   const targetBvid = selectedBvid.value
   const targetRun = runId.value
   saving.value = true
@@ -223,7 +253,7 @@ function applyPending() {
 function seek(page: number, start: number) {
   const target = Math.max(1, Number(page) || 1)
   if (!audioPages.value.some((item: any) => Number(item.page) === target)) return
-  audioPage.value = target
+  setPage(target)
   pendingSeek.value = Math.max(0, Number(start) || 0)
   nextTick(() => {
     if (audio.value && audio.value.readyState >= 1) applyPending()
@@ -239,6 +269,7 @@ function isActive(segment: any) {
 }
 
 function choose(name: string) {
+  if (name === 'quality' && !canQuality.value) return
   activeTab.value = name as 'language' | 'quality'
 }
 
@@ -326,7 +357,7 @@ watch(() => [route.params.runId, route.params.bvid], async () => {
 
           <div class="tabs">
             <button :class="{ active: activeTab === 'language' }" @click="choose('language')">1. 语言分类</button>
-            <button :class="{ active: activeTab === 'quality' }" :disabled="!['L', 'M'].includes(form.classification)" @click="choose('quality')">2. 质量复核</button>
+            <button :class="{ active: activeTab === 'quality' }" :disabled="!canQuality" @click="choose('quality')">2. 质量复核</button>
           </div>
 
           <div v-if="activeTab === 'language'" class="review-section">
@@ -345,13 +376,14 @@ watch(() => [route.params.runId, route.params.bvid], async () => {
                 <input v-model.number="window.end_s" type="number" step="0.1" /><span>秒</span>
               </div>
             </div>
+            <div class="field"><label>实际评价分 P</label><span class="muted small">P{{ form.page }} · {{ Math.round(pageDuration(form.page)) }} 秒</span></div>
             <div class="field"><label>判断依据</label><textarea v-model="form.languageBasis" rows="3" placeholder="记录听辨到的事实：语言类型、具体区间、不确定点"></textarea></div>
             <div v-if="saveError" class="notice error">{{ saveError }}</div>
             <div v-if="message" class="notice success">{{ message }}</div>
             <button class="btn" :disabled="!canSave() || saving" @click="saveLanguage">保存语言分类</button>
           </div>
 
-          <div v-else class="review-section">
+          <div v-else-if="canQuality" class="review-section">
             <p class="muted small">仅 L/M 需要质量复核；原始 ASR 保留，校订作为独立记录。</p>
             <div class="quality-status">
               <button v-for="value in ['pass', 'fail', 'pending']" :key="value" class="choice" :class="{ selected: form.status === value }" @click="form.status = value">{{ value }}</button>
@@ -383,7 +415,7 @@ watch(() => [route.params.runId, route.params.bvid], async () => {
                 <button class="btn ghost sm" @click="seek(Number(item.page || form.page), Number(item.start_s))">定位</button>
                 <button class="btn ghost sm" @click="form.corrections.splice(i, 1)">删除</button>
               </div>
-              <button class="btn ghost sm" @click="form.corrections.push({ start_s: 0, end_s: 0, asr: '', corrected: '', basis: '' })">＋ 校订</button>
+              <button class="btn ghost sm" @click="form.corrections.push({ page: form.page, start_s: 0, end_s: 0, asr: '', corrected: '', basis: '' })">＋ 校订</button>
             </div>
             <div v-if="quality?.corrections?.length" class="muted small">已保存 {{ quality.corrections.length }} 条校订；当前 revision {{ quality.revision }}。</div>
             <div v-if="saveError" class="notice error">{{ saveError }}</div>

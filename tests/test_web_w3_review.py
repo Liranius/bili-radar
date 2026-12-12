@@ -707,3 +707,90 @@ def test_discover_stop_records_failed_execution(monkeypatch):
         assert manifest["stages"]["discover"].get("stopped") == "blocked", manifest["stages"]
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _http_json(url, *, method="GET", token="", payload=None):
+    import urllib.request
+    data = None if payload is None else json.dumps(payload).encode("utf-8")
+    request = urllib.request.Request(url, data=data, method=method)
+    request.add_header("X-Bili-Radar-Token", token)
+    if data is not None:
+        request.add_header("Content-Type", "application/json")
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def test_real_web_service_exit_and_immediate_restart():
+    import socket
+    import urllib.request
+
+    tmp = ROOT / "data" / "_test_w3_web_restart"
+    shutil.rmtree(tmp, ignore_errors=True)
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    processes = []
+    try:
+        tmp.mkdir(parents=True)
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(ROOT)
+
+        def start(mode):
+            process = subprocess.Popen([
+                sys.executable, str(ROOT / "tests" / "_w3_web_server.py"),
+                "--port", str(port), "--state", str(tmp / "state"),
+                "--runs", str(tmp / "runs"), "--gui", str(tmp / "gui"), "--mode", mode,
+            ], env=env)
+            deadline = time.time() + 15
+            while time.time() < deadline:
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=1) as response:
+                        if response.status == 200:
+                            return process
+                except Exception:
+                    time.sleep(0.05)
+            process.kill()
+            raise AssertionError("web service did not start")
+
+        first = start("hold")
+        processes.append(first)
+        created = _http_json(f"http://127.0.0.1:{port}/api/runs", method="POST",
+                             token="w3-test", payload={"mode": "keyword", "keyword": "restart"})
+        task_id = created["task"]["task_id"]
+        deadline = time.time() + 6
+        while time.time() < deadline:
+            task = _http_json(f"http://127.0.0.1:{port}/api/tasks/{task_id}", token="w3-test")
+            if task["status"] == "running":
+                break
+            time.sleep(0.05)
+        assert task["status"] == "running"
+        first.kill()
+        first.wait(timeout=5)
+
+        second = start("fast")
+        processes.append(second)
+        # 不手工修改心跳；等待服务内 reaper 自然回收
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            old = _http_json(f"http://127.0.0.1:{port}/api/tasks/{task_id}", token="w3-test")
+            if old["status"] == "interrupted":
+                break
+            time.sleep(0.2)
+        assert old["status"] == "interrupted"
+        resumed = _http_json(f"http://127.0.0.1:{port}/api/tasks/{task_id}/resume",
+                             method="POST", token="w3-test")
+        new_id = resumed["task"]["task_id"]
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            new = _http_json(f"http://127.0.0.1:{port}/api/tasks/{new_id}", token="w3-test")
+            if new["status"] == "succeeded":
+                break
+            time.sleep(0.1)
+        assert new["status"] == "succeeded"
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
+        shutil.rmtree(tmp, ignore_errors=True)

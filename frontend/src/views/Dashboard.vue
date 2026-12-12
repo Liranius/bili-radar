@@ -15,6 +15,7 @@ let source: EventSource | null = null
 let idempotencyKey = ''
 const form = reactive({ mode: 'keyword' as 'keyword' | 'ranking', keyword: '', days: 30, limit: 10, rid: 0 })
 const active = computed(() => task.value && ['queued', 'running', 'canceling'].includes(task.value.status))
+const taskResult = computed(() => (task.value?.result || {}) as any)
 
 async function load() {
   loading.value = true
@@ -49,9 +50,10 @@ async function watchTask(taskId: string) {
   source = new EventSource(`/api/tasks/${taskId}/events`)
   const apply = (payload: any) => {
     if (!task.value) return
+    if (payload.status === 'running' && ['canceling', 'canceled'].includes(task.value.status)) return
     task.value = { ...task.value, ...payload }
   }
-  for (const name of ['progress', 'succeeded', 'failed', 'canceled', 'end']) {
+  for (const name of ['progress', 'canceling', 'succeeded', 'failed', 'canceled', 'end']) {
     source.addEventListener(name, (event) => {
       try { apply(JSON.parse((event as MessageEvent).data)) } catch { /* ignore malformed */ }
       if (['succeeded', 'failed', 'canceled', 'end'].includes(name)) {
@@ -179,6 +181,14 @@ onUnmounted(closeSource)
       <p class="muted">{{ phaseLabel[task.phase] || task.phase }} · {{ Math.round((task.progress || 0) * 100) }}%
         <span v-if="task.status === 'canceling'"> · 正在等待当前阶段结束…</span>
         <span v-if="task.error"> · {{ task.error }}</span></p>
+      <p v-if="taskResult && (taskResult.selected !== undefined || taskResult.status)" class="muted small">
+        <span v-if="taskResult.status">结果 {{ taskResult.status }}</span>
+        <span v-if="taskResult.selected !== undefined"> · 入选 {{ taskResult.selected }}</span>
+        <span v-if="taskResult.fetch"> · 采集 {{ taskResult.fetch.count }}（成功 {{ taskResult.fetch.material_count || 0 }}）</span>
+        <span v-if="taskResult.transcribe"> · 文稿达标 {{ taskResult.transcribe.usable || 0 }}</span>
+        <span v-if="taskResult.requests !== undefined"> · 请求 {{ taskResult.requests }}</span>
+        <span v-if="taskResult.degraded?.length"> · 降级 {{ taskResult.degraded.join(',') }}</span>
+      </p>
       <div class="row-actions">
         <button v-if="active" class="btn ghost" :disabled="task.status === 'canceling'" @click="cancelTask">
           {{ task.status === 'canceling' ? '取消中…' : '取消' }}

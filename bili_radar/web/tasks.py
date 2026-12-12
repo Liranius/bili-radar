@@ -51,9 +51,11 @@ class TaskCanceled(Exception):
 
 
 class TaskStopped(Exception):
-    def __init__(self, reason: str, message: str, result: dict | None = None):
+    def __init__(self, reason: str, message: str, result: dict | None = None,
+                 phase: str = "blocked"):
         self.reason = reason
         self.result = result or {}
+        self.phase = phase
         super().__init__(message)
 
 
@@ -188,6 +190,18 @@ class TaskStore:
                          "AND status IN ('running','canceling')", (time.time(), worker_id))
             conn.commit()
 
+    def reap_stale(self, exclude_worker: str = "") -> int:
+        cutoff = time.time() - HEARTBEAT_TIMEOUT
+        with self.lock, self._connect() as conn:
+            cursor = conn.execute("""UPDATE tasks SET status='interrupted',
+                                    phase='interrupted', ended_at=?, worker_id=''
+                                    WHERE status IN ('running','canceling')
+                                    AND heartbeat_epoch<=?
+                                    AND (?='' OR worker_id<>?)""",
+                                  (_now(), cutoff, exclude_worker, exclude_worker))
+            conn.commit()
+            return cursor.rowcount
+
     def finish(self, task_id: str, status: str, phase: str, *, result: dict | None = None,
                error: str = "", worker_id: str = "") -> bool:
         status_sql = "status IN ('running','canceling')" if status == "canceled" else "status='running'"
@@ -286,6 +300,7 @@ class TaskManager:
         while not self._stop.wait(HEARTBEAT_INTERVAL):
             try:
                 self.store.heartbeat(self.worker_id)
+                self.store.reap_stale(self.worker_id)
             except Exception:
                 continue
 
@@ -308,9 +323,18 @@ class TaskManager:
             return False
         payload = run.read_json("videos.json", {}) or {}
         coverage = payload.get("coverage") or {}
-        if coverage.get("value") in (None, "queued"):
+        value = coverage.get("value")
+        stop = coverage.get("stop_reason")
+        videos = payload.get("videos") or []
+        if value in (None, "queued"):
             return False
-        return True
+        if value == "empty":
+            return True
+        if videos:
+            return value in {"complete", "partial"}
+        # 零候选只有“完整自然结束”才算合法空样本；
+        # page_failed/page_incomplete/request_cap 必须允许恢复时重新发现。
+        return value == "complete" and stop in (None, "natural_end")
 
     @staticmethod
     def _run_query(run: Run) -> dict:
@@ -324,6 +348,7 @@ class TaskManager:
         return self._coord
 
     def new_run(self, mode: str, params: dict, key: str | None = None) -> dict:
+        self.store.reap_stale(self.worker_id)
         mode = str(mode or "")
         if mode not in {"keyword", "ranking"}:
             raise TaskError("mode 必须是 keyword 或 ranking")
@@ -387,20 +412,17 @@ class TaskManager:
             return inherited
         if params.get("mode") and str(params["mode"]) != mode:
             raise TaskError("任务参数与运行模式不一致")
-        if task_type in {"pipeline", "discover"}:
-            for key in ("keyword", "rid"):
-                if key in params and key in inherited and str(params[key]) != str(inherited[key]):
-                    raise TaskError("任务查询条件与运行不一致")
+        for key in ("keyword", "rid", "days", "limit"):
+            if key in params and key in inherited and str(params[key]) != str(inherited[key]):
+                raise TaskError("任务查询条件与运行不一致")
         params = {**params, "mode": mode, "source": mode}
-        if mode == "ranking":
-            for key in ("rid", "limit"):
-                if key not in params and key in inherited:
-                    params[key] = inherited[key]
-        elif "keyword" not in params and "keyword" in inherited:
-            params["keyword"] = inherited["keyword"]
+        for key in ("keyword", "rid", "days", "limit"):
+            if key not in params and key in inherited:
+                params[key] = inherited[key]
         return params
 
     def new_task(self, run_id: str, task_type: str, params: dict, key: str | None = None) -> dict:
+        self.store.reap_stale(self.worker_id)
         if task_type not in {"pipeline", "discover", "fetch", "transcribe"}:
             raise TaskError("未知任务类型")
         if not RUN_ID_RE.match(str(run_id or "")):
@@ -427,6 +449,7 @@ class TaskManager:
             return task
 
     def resume(self, task_id: str, key: str | None = None) -> dict:
+        self.store.reap_stale(self.worker_id)
         old = self.store.get(task_id)
         if not old:
             raise TaskError("任务不存在", "not_found", 404)
@@ -484,6 +507,8 @@ class TaskManager:
             if self.store.finish(task_id, "succeeded", "done", result=result, worker_id=self.worker_id):
                 self._event(task_id, "succeeded", {"status": "succeeded", "phase": "done",
                                                    "progress": 1.0, "result": result})
+            elif self._cancel_requested(task_id):
+                self._finish_canceled(task_id)
         except TaskCanceled:
             self.store.finish(task_id, "canceled", "canceled", worker_id=self.worker_id)
             self._event(task_id, "canceled", {"status": "canceled", "phase": "canceled"})
@@ -492,26 +517,37 @@ class TaskManager:
                 self.store.finish(task_id, "canceled", "canceled", worker_id=self.worker_id)
                 self._event(task_id, "canceled", {"status": "canceled", "phase": "canceled"})
             else:
-                self.store.finish(task_id, "failed", "blocked", result=exc.result,
-                                  error=str(exc), worker_id=self.worker_id)
-                self._event(task_id, "failed", {"status": "failed", "phase": "blocked",
-                                                "error": str(exc), "result": exc.result})
+                if self.store.finish(task_id, "failed", exc.phase, result=exc.result,
+                                     error=str(exc), worker_id=self.worker_id):
+                    self._event(task_id, "failed", {"status": "failed", "phase": exc.phase,
+                                                    "error": str(exc), "result": exc.result})
+                elif self._cancel_requested(task_id):
+                    self._finish_canceled(task_id)
         except (StopSignal, BudgetExceeded) as exc:
             reason = getattr(exc, "reason", "budget_exceeded")
             if self._cancel_requested(task_id):
                 self.store.finish(task_id, "canceled", "canceled", worker_id=self.worker_id)
                 self._event(task_id, "canceled", {"status": "canceled", "phase": "canceled"})
             else:
-                self.store.finish(task_id, "failed", "blocked", error=str(exc), worker_id=self.worker_id)
-                self._event(task_id, "failed", {"status": "failed", "phase": "blocked",
-                                                "error": str(exc), "reason": reason})
+                if self.store.finish(task_id, "failed", "blocked", error=str(exc), worker_id=self.worker_id):
+                    self._event(task_id, "failed", {"status": "failed", "phase": "blocked",
+                                                    "error": str(exc), "reason": reason})
+                elif self._cancel_requested(task_id):
+                    self._finish_canceled(task_id)
         except Exception as exc:  # noqa: BLE001
             if self._cancel_requested(task_id):
                 self.store.finish(task_id, "canceled", "canceled", worker_id=self.worker_id)
                 self._event(task_id, "canceled", {"status": "canceled", "phase": "canceled"})
             else:
-                self.store.finish(task_id, "failed", "failed", error=str(exc), worker_id=self.worker_id)
-                self._event(task_id, "failed", {"status": "failed", "phase": "failed", "error": str(exc)})
+                if self.store.finish(task_id, "failed", "failed", error=str(exc), worker_id=self.worker_id):
+                    self._event(task_id, "failed", {"status": "failed", "phase": "failed",
+                                                    "error": str(exc)})
+                elif self._cancel_requested(task_id):
+                    self._finish_canceled(task_id)
+
+    def _finish_canceled(self, task_id: str) -> None:
+        if self.store.finish(task_id, "canceled", "canceled", worker_id=self.worker_id):
+            self._event(task_id, "canceled", {"status": "canceled", "phase": "canceled"})
 
     def _cancel_requested(self, task_id: str) -> bool:
         task = self.store.get(task_id)
@@ -540,95 +576,187 @@ class TaskManager:
                             daily_limit=int(params.get("daily_limit") or 300))
         result: dict[str, Any] = {"selected": 0, "discovery_skipped": frozen,
                                   "requests": 0, "degraded": [], "retryable": []}
+
+        def set_requests() -> int:
+            result["requests"] = int(client.stats.get("requests") or 0)
+            return result["requests"]
+
         try:
             if task["type"] in {"pipeline", "discover"} and not frozen:
                 started = time.time()
-                self._phase(task_id, "discover", 0.1)
-                if params.get("mode") == "ranking":
-                    discovery = discover_ranking(client, RankingOptions(
-                        rid=int(params.get("rid") or 0), limit=int(params.get("limit") or 10)))
+                success = False
+                discovery: dict[str, Any] = {}
+                coverage: dict[str, Any] = {}
+                try:
+                    self._phase(task_id, "discover", 0.1)
+                    if params.get("mode") == "ranking":
+                        discovery = discover_ranking(client, RankingOptions(
+                            rid=int(params.get("rid") or 0), limit=int(params.get("limit") or 10)))
+                    else:
+                        discovery = discover(client, DiscoverOptions(
+                            keyword=str(params.get("keyword") or ""),
+                            days=int(params.get("days") or 30),
+                            limit=int(params.get("limit") or 10), filters=dict(DEFAULT_FILTERS)))
+                    coverage = discovery.get("coverage") or {}
+                    snapshot_id = (discovery.get("query") or {}).get("snapshot_id") or ""
+                    if params.get("mode") == "ranking":
+                        snapshot_items = discovery.pop("snapshot_items", [])
+                        if snapshot_id:
+                            run.write_json(
+                                f"discovery/ranking-{int(params.get('rid') or 0)}-{snapshot_id[:12]}.json",
+                                {"source": "ranking",
+                                 "endpoint": "/x/web-interface/ranking/v2",
+                                 "rid": int(params.get("rid") or 0),
+                                 "snapshot_id": snapshot_id,
+                                 "snapshot_at": (discovery.get("query") or {}).get("snapshot_at"),
+                                 "returned": coverage.get("returned"),
+                                 "candidate_count": coverage.get("candidate_count"),
+                                 "filter_rules": (discovery.get("query") or {}).get("filter_rules"),
+                                 "note": (discovery.get("ranking") or {}).get("note") or "",
+                                 "ranking_hash": (discovery.get("ranking") or {}).get("ranking_hash") or "",
+                                 "items": snapshot_items})
+                    discovery["run_id"] = run.path.name
+                    run.write_json("videos.json", discovery)
+                    run.record_stage("discover", coverage=coverage.get("value"),
+                                     stop_reason=coverage.get("stop_reason"),
+                                     candidates=coverage.get("candidate_count"),
+                                     returned=coverage.get("returned"),
+                                     selected=coverage.get("selected_count"),
+                                     snapshot_id=snapshot_id,
+                                     filter_rules=(discovery.get("query") or {}).get("filter_rules"),
+                                     business_requests=1, requests=set_requests())
+                    success = coverage.get("stop_reason") not in {"blocked", "budget_exhausted"}
+                except BaseException as exc:
+                    set_requests()
+                    run.record_execution("discover", time.time() - started, success=False,
+                                         requests=result["requests"], selected=0,
+                                         error=str(exc))
+                    if isinstance(exc, StopSignal):
+                        run.record_stage("discover", stopped=exc.reason,
+                                         requests=result["requests"])
+                    raise
                 else:
-                    discovery = discover(client, DiscoverOptions(
-                        keyword=str(params.get("keyword") or ""),
-                        days=int(params.get("days") or 30),
-                        limit=int(params.get("limit") or 10), filters=dict(DEFAULT_FILTERS)))
-                coverage = discovery.get("coverage") or {}
-                snapshot_id = (discovery.get("query") or {}).get("snapshot_id") or ""
-                if params.get("mode") == "ranking":
-                    snapshot_items = discovery.pop("snapshot_items", [])
-                    if snapshot_id:
-                        run.write_json(f"discovery/ranking-{int(params.get('rid') or 0)}-{snapshot_id[:12]}.json", {
-                            "source": "ranking",
-                            "endpoint": "/x/web-interface/ranking/v2",
-                            "rid": int(params.get("rid") or 0),
-                            "snapshot_id": snapshot_id,
-                            "snapshot_at": (discovery.get("query") or {}).get("snapshot_at"),
-                            "returned": coverage.get("returned"),
-                            "candidate_count": coverage.get("candidate_count"),
-                            "filter_rules": (discovery.get("query") or {}).get("filter_rules"),
-                            "note": (discovery.get("ranking") or {}).get("note") or "",
-                            "ranking_hash": (discovery.get("ranking") or {}).get("ranking_hash") or "",
-                            "items": snapshot_items,
-                        })
-                discovery["run_id"] = run.path.name
-                run.write_json("videos.json", discovery)
-                run.record_stage("discover", coverage=coverage.get("value"),
-                                 stop_reason=coverage.get("stop_reason"),
-                                 candidates=coverage.get("candidate_count"),
-                                 returned=coverage.get("returned"),
-                                 selected=coverage.get("selected_count"),
-                                 snapshot_id=snapshot_id,
-                                 filter_rules=(discovery.get("query") or {}).get("filter_rules"),
-                                 business_requests=1, requests=client.stats.get("requests", 0))
-                run.record_execution("discover", time.time() - started,
-                                     success=coverage.get("stop_reason") not in {"blocked", "budget_exhausted"},
-                                     requests=client.stats.get("requests", 0),
-                                     selected=coverage.get("selected_count", 0))
+                    run.record_execution("discover", time.time() - started, success=success,
+                                         requests=result["requests"],
+                                         selected=coverage.get("selected_count", 0))
                 result.update(selected=int(coverage.get("selected_count") or 0),
                               discovery={"coverage": coverage, "snapshot_id": snapshot_id,
                                          "stop_reason": coverage.get("stop_reason")})
                 self._phase(task_id, "discover", 0.35, selected=result["selected"])
-                if coverage.get("value") == "empty" and not discovery.get("videos"):
-                    result.update(status="empty", degraded=["empty_ranking"])
-                    return result
-                if coverage.get("stop_reason") in {"blocked", "budget_exhausted"}:
-                    result.update(status="blocked", degraded=[coverage["stop_reason"]])
-                    raise TaskStopped(str(coverage["stop_reason"]),
-                                      "请求预算耗尽或平台拦截，已保存部分发现结果", result)
+                videos = discovery.get("videos") or []
+                value = str(coverage.get("value") or "")
+                stop = str(coverage.get("stop_reason") or "")
+                if not videos:
+                    if value == "empty" or (value == "complete" and stop in {"", "natural_end"}):
+                        result.update(status="empty", degraded=["empty_snapshot"])
+                        set_requests()
+                        return result
+                    if stop in {"blocked", "budget_exhausted"}:
+                        result.update(status="blocked", degraded=[stop])
+                        set_requests()
+                        raise TaskStopped(stop, "请求预算耗尽或平台拦截，零候选",
+                                          result, phase="blocked")
+                    result.update(status="failed", degraded=[stop or "zero_candidates"])
+                    set_requests()
+                    raise TaskStopped(stop or "zero_candidates",
+                                      "发现失败或响应不完整，零候选",
+                                      result, phase="failed")
+                if stop in {"blocked", "budget_exhausted"}:
+                    result.update(status="blocked", degraded=[stop])
+                    set_requests()
+                    raise TaskStopped(stop, "请求预算耗尽或平台拦截，已保存部分发现结果",
+                                      result, phase="blocked")
+                if value == "partial":
+                    result["degraded"].append(stop or "partial")
             elif frozen:
                 self._phase(task_id, "discover", 0.35)
-                result["discovery"] = {"coverage": (run.read_json("videos.json", {}) or {}).get("coverage") or {},
-                                       "skipped": True}
-                result["selected"] = int((run.read_json("videos.json", {}) or {}).get("coverage", {}).get("selected_count") or 0)
+                payload = run.read_json("videos.json", {}) or {}
+                coverage = payload.get("coverage") or {}
+                result["discovery"] = {"coverage": coverage, "skipped": True}
+                result["selected"] = int(coverage.get("selected_count") or 0)
+                result["discovery_skipped"] = True
 
-            videos = run.read_json("videos.json", {}).get("videos") or []
-            if task["type"] in {"pipeline", "fetch"} and videos:
+            payload = run.read_json("videos.json", {}) or {}
+            videos = payload.get("videos") or []
+            if not videos:
+                result["status"] = "empty"
+                result["degraded"].append("empty_snapshot")
+                set_requests()
+                return result
+
+            if task["type"] in {"pipeline", "fetch"}:
                 started = time.time()
-                self._phase(task_id, "fetch", 0.4)
-                summary = fetch_run(client, run, FetchOptions(), log=None)
-                run.record_execution("fetch", time.time() - started,
-                                     success=int(summary.get("material_count", 0)) > 0,
-                                     count=int(summary.get("material_count", 0)),
-                                     processed=int(summary.get("count", 0)))
+                success = False
+                summary: dict[str, Any] = {}
+                try:
+                    self._phase(task_id, "fetch", 0.4)
+                    summary = fetch_run(client, run, FetchOptions(), log=None)
+                    success = int(summary.get("material_count", 0)) > 0
+                except BaseException as exc:
+                    set_requests()
+                    run.record_execution("fetch", time.time() - started, success=False,
+                                         count=0, processed=0, requests=result["requests"],
+                                         error=str(exc))
+                    if isinstance(exc, StopSignal):
+                        run.record_stage("fetch", stopped=exc.reason)
+                    raise
+                else:
+                    run.record_execution("fetch", time.time() - started, success=success,
+                                         count=int(summary.get("material_count", 0)),
+                                         processed=int(summary.get("count", 0)),
+                                         requests=result["requests"])
                 result["fetch"] = summary
                 result["selected"] = int(summary.get("count") or result["selected"])
+                if not success:
+                    result["degraded"].append("fetch_no_material")
                 self._phase(task_id, "fetch", 0.7)
-            if task["type"] in {"pipeline", "transcribe"} and videos:
+
+            if task["type"] in {"pipeline", "transcribe"}:
                 started = time.time()
-                self._phase(task_id, "transcribe", 0.75)
-                summary = transcribe_run(client, run, TranscribeOptions(), log=None)
-                run.record_execution("transcribe", time.time() - started,
-                                     success=int(summary.get("usable", 0)) > 0,
-                                     count=int(summary.get("usable", 0)),
-                                     processed=int(summary.get("count", 0)))
+                success = False
+                summary = {}
+                try:
+                    self._phase(task_id, "transcribe", 0.75)
+                    summary = transcribe_run(client, run, TranscribeOptions(), log=None)
+                    success = int(summary.get("usable", 0)) > 0
+                except BaseException as exc:
+                    set_requests()
+                    run.record_execution("transcribe", time.time() - started, success=False,
+                                         count=0, processed=0, requests=result["requests"],
+                                         error=str(exc))
+                    if isinstance(exc, StopSignal):
+                        run.record_stage("transcribe", stopped=exc.reason)
+                    raise
+                else:
+                    run.record_execution("transcribe", time.time() - started, success=success,
+                                         count=int(summary.get("usable", 0)),
+                                         processed=int(summary.get("count", 0)),
+                                         requests=result["requests"])
                 result["transcribe"] = summary
                 for item in summary.get("results") or []:
                     if item.get("status") not in {"ok", "cached"}:
                         result["retryable"].append({"bvid": item.get("bvid"),
                                                     "reason": item.get("reason") or item.get("error")})
+                if not success:
+                    result["degraded"].append("transcribe_below_threshold")
                 self._phase(task_id, "transcribe", 0.95)
-            result["requests"] = int(client.stats.get("requests") or 0)
-            result["status"] = "succeeded"
+
+            set_requests()
+            result["status"] = "succeeded" if not result["degraded"] else "partial"
             return result
+        except TaskStopped:
+            raise
+        except TaskCanceled:
+            set_requests()
+            raise
+        except (StopSignal, BudgetExceeded) as exc:
+            reason = getattr(exc, "reason", "budget_exceeded")
+            set_requests()
+            result.update(status="blocked", degraded=[reason])
+            raise TaskStopped(reason, str(exc), result, phase="blocked") from exc
+        except Exception as exc:  # noqa: BLE001
+            set_requests()
+            result.update(status="failed")
+            raise TaskStopped("stage_failed", str(exc), result, phase="failed") from exc
         finally:
             client.close()

@@ -139,7 +139,7 @@
 |---|---|---|
 | 前端 | Vue 3 + TypeScript + Vite | 组件化、类型清晰、适合本地 SPA；生态成熟 |
 | 后端 | FastAPI + Pydantic | 现有 Python 业务复用，自动 OpenAPI，适合本地 API |
-| 后台 | 独立 worker 进程 | 刷新/关页不打断；避免 FastAPI 进程阻塞 |
+| 后台 | Web 进程内单 worker + SQLite 心跳租约 | W3 复审确认边界；避免额外子进程运维，心跳/协调锁保证跨进程安全 |
 | 进度 | SSE | 单向进度足够，比 WebSocket 简单；可重连 |
 | 索引 | SQLite | 单用户、零运维；只做索引，不替代运行目录 |
 | 部署 | 本地 `bili-radar web` | 绑定 `127.0.0.1`；构建后 FastAPI 托管静态资源 |
@@ -357,7 +357,7 @@ queued → canceled（执行前取消）
   - 采集：已有 `enrich/` 且完整则跳过，`--force` 才重采；
   - 转写：已有有效 transcript 则跳过，失败项重试；
   - 收集/报告：可重复执行，幂等；
-- 取消：向 worker 发送终止信号；保留部分产物；不自动回滚；
+- 取消：阶段边界协作取消；先进入 `canceling`，worker 确认停止后 `canceled`；保留部分产物，不自动回滚；
 - 刷新页面：通过 `GET /tasks/{id}` + SSE `Last-Event-ID` 恢复；
 - 浏览器关闭：worker 不受影响。
 

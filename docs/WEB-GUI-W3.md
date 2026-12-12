@@ -39,7 +39,6 @@ W4 的 Agent 交接、报告生成与选题不在本阶段。
 
 - 状态转换：`queued → running → succeeded|failed`；取消为 `running → canceling → canceled`；
 - `canceling` 仍占用执行名额，worker 确认阶段结束后才进入 `canceled`；
-- 启动时将所有残留 `running` 标为 `interrupted`；
 - 同一运行仅允许一个活跃任务；同一时间只允许一个重型任务；
 - 任务库记录 worker 所有权与心跳；初始化只将心跳过期的 `running/canceling` 标为 `interrupted`，避免第二个 Web 进程误伤存活任务；
 - 重复 `Idempotency-Key` 返回同一任务。
@@ -96,8 +95,13 @@ W4 的 Agent 交接、报告生成与选题不在本阶段。
   - `test_running_task_interrupted_on_app_start`
   - `test_real_pipeline_calls_discover_fetch_transcribe`
   - `test_invalid_task_parameters`
+  - `test_cancel_at_success_boundary_finishes_canceled`
+  - `test_discover_stop_records_failed_execution`
+  - `test_zero_candidate_failure_is_not_success_and_can_rediscover`
+  - `test_failed_fetch_has_execution_record`
+  - `test_unfrozen_run_inherits_all_query_fields`
   - `test_create_task_for_existing_run_and_idempotency`
-- 当前全套 pytest：**308 passed, 1 skipped**（W1 25、W2 25、W3 22，另有基础回归）
+- 当前全套 pytest：**313 passed, 1 skipped**（W1 25、W2 25、W3 27，另有基础回归）
 - `tests/test_web_w3_review.py`：
   - `test_resume_frozen_does_not_rediscover`
   - `test_resume_failed_canceled_interrupted_keeps_frozen_videos`

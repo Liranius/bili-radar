@@ -199,3 +199,16 @@ def test_real_pipeline_calls_discover_fetch_transcribe(monkeypatch):
         assert (tmp / "runs" / final["run_id"] / "transcripts" / "BV1w3test001.json").is_file()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_invalid_task_parameters():
+    tmp = ROOT / "data" / "_test_w3_invalid"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _app(tmp)
+        assert client.post("/api/runs", json={"mode": "other"}).status_code == 400
+        assert client.post("/api/runs", json={"mode": "keyword", "keyword": "  "}).status_code == 400
+        assert client.post("/api/runs", json={"mode": "keyword", "keyword": "x", "days": 0}).status_code == 400
+        assert client.post("/api/runs", json={"mode": "ranking", "rid": 0, "limit": 11}).status_code == 400
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

@@ -89,7 +89,8 @@ W4 的 Agent 交接、报告生成与选题不在本阶段。
   - `test_single_heavy_task_conflict_and_failure_status`
   - `test_running_task_interrupted_on_app_start`
   - `test_real_pipeline_calls_discover_fetch_transcribe`
-- 当前全套 pytest：**292 passed, 1 skipped**（W1 25、W2 25、W3 6，另有基础回归）
+  - `test_invalid_task_parameters`
+- 当前全套 pytest：**293 passed, 1 skipped**（W1 25、W2 25、W3 7，另有基础回归）
 - `frontend/e2e/w3-smoke.mjs`：
   - 关键词任务创建、成功、刷新恢复；
   - 排行榜任务创建；

@@ -218,13 +218,32 @@ class TaskManager:
         mode = str(mode or "")
         if mode not in {"keyword", "ranking"}:
             raise TaskError("mode 必须是 keyword 或 ranking")
-        if mode == "keyword" and not str(params.get("keyword") or "").strip():
-            raise TaskError("关键词不能为空")
-        if mode == "ranking":
-            rid = int(params.get("rid") or 0)
+        if mode == "keyword":
+            if not str(params.get("keyword") or "").strip():
+                raise TaskError("关键词不能为空")
+            try:
+                raw_days, raw_limit = params.get("days"), params.get("limit")
+                days = 30 if raw_days in (None, "") else int(raw_days)
+                limit = 10 if raw_limit in (None, "") else int(raw_limit)
+            except (TypeError, ValueError):
+                raise TaskError("days/limit 必须是整数") from None
+            if not 1 <= days <= 365:
+                raise TaskError("days 必须在 1–365 之间")
+            if not 1 <= limit <= 10:
+                raise TaskError("limit 必须在 1–10 之间")
+            params = {**params, "days": days, "limit": limit}
+        else:
+            try:
+                raw_rid, raw_limit = params.get("rid"), params.get("limit")
+                rid = 0 if raw_rid in (None, "") else int(raw_rid)
+                limit = 10 if raw_limit in (None, "") else int(raw_limit)
+            except (TypeError, ValueError):
+                raise TaskError("rid/limit 必须是整数") from None
             if rid < 0:
                 raise TaskError("rid 不能为负数")
-            params = {**params, "rid": rid}
+            if not 1 <= limit <= 10:
+                raise TaskError("limit 必须在 1–10 之间")
+            params = {**params, "rid": rid, "limit": limit}
         payload = {"mode": mode, **params}
         idem = key or hashlib.sha256(_json(payload).encode("utf-8")).hexdigest()
         existing = self.store.get_by_idempotency(idem)
@@ -243,6 +262,8 @@ class TaskManager:
         return task
 
     def new_task(self, run_id: str, task_type: str, params: dict, key: str | None = None) -> dict:
+        if task_type not in {"pipeline", "discover", "fetch", "transcribe"}:
+            raise TaskError("未知任务类型")
         run = Run(self.runs_dir / run_id)
         if not (run.path / "manifest.json").exists():
             raise TaskError("运行不存在", "not_found", 404)

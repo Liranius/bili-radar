@@ -357,7 +357,9 @@ queued → canceled（执行前取消）
   - 采集：已有 `enrich/` 且完整则跳过，`--force` 才重采；
   - 转写：已有有效 transcript 则跳过，失败项重试；
   - 收集/报告：可重复执行，幂等；
-- 取消：阶段边界协作取消；先进入 `canceling`，worker 确认停止后 `canceled`；保留部分产物，不自动回滚；
+- 取消：阶段边界协作取消；先进入 `canceling`，worker 确认停止后 `canceled`；保留部分产物与 result，不自动回滚；
+- 停止标记：`discovery/stopped.json` 仅代表当前有效停止；恢复成功解除并保留 `stopped-history` 与 manifest 历史；
+- 任务结果：`result.requests` 最终累计；`execution.requests` 阶段结束累计；取消/失败保留已完成阶段结果；
 - 刷新页面：通过 `GET /tasks/{id}` + SSE `Last-Event-ID` 恢复；
 - 浏览器关闭：worker 不受影响。
 

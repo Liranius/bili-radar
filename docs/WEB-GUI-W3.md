@@ -72,6 +72,8 @@ W4 的 Agent 交接、报告生成与选题不在本阶段。
 - 恢复：复制原任务参数创建新任务；已有有效 `videos.json`（非 `queued` 占位）视为冻结榜单，跳过发现；已有 `enrich/`、`transcripts/` 由现有阶段逻辑跳过/续跑；
 - 已有冻结榜单禁止通过 `/api/tasks` 的 `discover/pipeline` 隐式覆盖；需要重新发现必须新建运行；
 - 预算耗尽/平台拦截：创建/恢复前检查共享预算并前置拒绝；运行中停止任务 `failed`，`phase=blocked`，保留部分发现结果与停止原因；
+- 停止标记：当前有效 `discovery/stopped.json` 阻止 CLI 下游；恢复成功且写入 `succeeded` 后解除，原停止记录移入 `discovery/stopped-history/` 并写入 `manifest.stages.discover.stop_history`；
+- 部分候选恢复：保留 `coverage=partial` 事实，不标为完整发现；解除停止标记后允许下游及 A6 使用现有部分样本；
 - 合法空排行榜：`coverage.value=empty` 视为成功空样本，跳过 fetch/transcribe；
 - 任务成功后才在 UI 显示“打开运行”。
 
@@ -103,9 +105,18 @@ W4 的 Agent 交接、报告生成与选题不在本阶段。
   - `test_real_web_service_exit_and_immediate_restart`（真实独立 Web 服务进程）
   - `test_queued_placeholder_cannot_be_treated_as_empty`
   - `test_old_success_execution_does_not_mask_new_fetch_failure`
+  - `test_resume_clears_stop_marker_and_cli_can_emit_jobs`
+  - `test_partial_frozen_recovery_clears_stop_but_keeps_partial`
+  - `test_ranking_budget_exception_writes_stop_and_failed_execution`
+  - `test_source_conflict_rejected`
+  - `test_resume_clears_stop_marker_and_cli_can_emit_jobs`
+  - `test_partial_frozen_recovery_clears_stop_but_keeps_partial`
+  - `test_ranking_budget_exception_writes_stop_and_failed_execution`
+  - `test_cancel_preserves_partial_result_and_requests`
+  - `test_partial_fetch_result_is_partial_and_retryable`
   - `test_cli_and_gui_discovery_artifact_contract`（真实 CLI 阶段 + Web 阶段，模拟外部发现）
   - `test_create_task_for_existing_run_and_idempotency`
-- 当前全套 pytest：**317 passed, 1 skipped**（W1 25、W2 25、W3 31，另有基础回归）
+- 当前全套 pytest：**323 passed, 1 skipped**（W1 25、W2 25、W3 37，另有基础回归）
 - `tests/test_web_w3_review.py`：
   - `test_resume_frozen_does_not_rediscover`
   - `test_resume_failed_canceled_interrupted_keeps_frozen_videos`
@@ -132,4 +143,6 @@ W4 的 Agent 交接、报告生成与选题不在本阶段。
 - 取消只在阶段边界检查；转写阶段的细粒度中断留待后续优化；
 - 真实网络/ASR 不在离线回归中执行；测试使用 stub 及 monkeypatch 流水线；
 - 阶段产物落盘与 CLI 契约对齐：排行榜独立 `discovery/ranking-*.json`、manifest stages/executions、请求统计与任务 result；
+- `execution.requests` 为该阶段结束时的累计请求数；任务 `result.requests` 为最终累计值；取消任务保留已完成阶段的部分 result；
+- 采集/转写存在失败条目时任务状态仍 success，但 `result.status=partial` 并写入 `retryable`；
 - 运行产物格式与 CLI 完全一致，`bili-radar metrics/fetch/transcribe` 仍可继续操作新建运行。

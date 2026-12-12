@@ -334,6 +334,9 @@ def test_empty_ranking_completes_without_fetch(monkeypatch):
         assert final["status"] == "succeeded"
         assert final["result"]["status"] == "empty"
         assert called["fetch"] == 0
+        manifest = Run(tmp / "runs" / final["run_id"]).read_json("manifest.json")
+        discover = [item for item in manifest["executions"] if item["stage"] == "discover"]
+        assert discover and discover[-1]["success"] is True
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -562,6 +565,9 @@ def test_zero_candidate_failure_is_not_success_and_can_rediscover(monkeypatch):
         assert failed["status"] == "failed"
         assert failed["phase"] == "failed"
         assert failed["result"]["requests"] >= 2
+        failed_manifest = json.loads((tmp / "runs" / failed["run_id"] / "manifest.json").read_text(encoding="utf-8"))
+        failed_discover_exec = [item for item in failed_manifest["executions"] if item["stage"] == "discover"]
+        assert failed_discover_exec[-1]["success"] is False
         assert called["discover"] == 1
         assert called["fetch"] == 0
         run = Run(tmp / "runs" / failed["run_id"])
@@ -876,5 +882,266 @@ def test_old_success_execution_does_not_mask_new_fetch_failure(monkeypatch):
         fetch = [item for item in manifest["executions"] if item["stage"] == "fetch"]
         assert fetch[-1]["success"] is False
         assert any(item["success"] is True for item in fetch[:-1])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_resume_clears_stop_marker_and_cli_can_emit_jobs(monkeypatch):
+    import bili_radar.web.tasks as task_module
+
+    tmp = ROOT / "data" / "_test_w3_stop_marker"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _client(tmp)
+        calls = {"discover": 0}
+
+        class FakeClient:
+            stats = {"requests": 1}
+
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def close(self):
+                pass
+
+        def stopped_discover(client, options):
+            calls["discover"] += 1
+            return {"query": {"keyword": options.keyword, "source": "keyword"},
+                    "coverage": {"value": "partial", "stop_reason": "budget_exhausted",
+                                 "selected_count": 0},
+                    "videos": []}
+
+        monkeypatch.setattr(task_module, "BiliClient", FakeClient)
+        monkeypatch.setattr(task_module, "discover", stopped_discover)
+        task = client.post("/api/runs", json={"mode": "keyword", "keyword": "stop-marker"}).json()["task"]
+        failed = _wait(client, task["task_id"])
+        assert failed["status"] == "failed"
+        run = Run(tmp / "runs" / failed["run_id"])
+        assert (run.path / "discovery" / "stopped.json").is_file()
+
+        def good_discover(client, options):
+            calls["discover"] += 1
+            return {"query": {"keyword": options.keyword, "source": "keyword"},
+                    "coverage": {"value": "complete", "stop_reason": "natural_end",
+                                 "selected_count": 1},
+                    "videos": [{"bvid": "BV1marker001", "rank": 1, "title": "resume"}]}
+
+        monkeypatch.setattr(task_module, "discover", good_discover)
+        monkeypatch.setattr(task_module, "fetch_run", lambda *args, **kwargs: {"count": 1, "material_count": 1})
+        monkeypatch.setattr(task_module, "transcribe_run", lambda *args, **kwargs: {"count": 1, "usable": 1, "results": []})
+        resumed = client.post(f"/api/tasks/{task['task_id']}/resume")
+        assert resumed.status_code == 200
+        final = _wait(client, resumed.json()["task"]["task_id"])
+        assert final["status"] == "succeeded"
+        assert not (run.path / "discovery" / "stopped.json").exists()
+        assert list((run.path / "discovery" / "stopped-history").glob("*.json"))
+        manifest = run.read_json("manifest.json")
+        assert "stopped" not in manifest["stages"]["discover"], manifest["stages"]["discover"]
+        assert manifest["stages"]["discover"].get("recovered_at")
+
+        cli = subprocess.run([sys.executable, "-m", "bili_radar", "analyze",
+                              "--run-dir", run.path.name, "--runs-dir", str(tmp / "runs"),
+                              "--emit-jobs", "--quiet"],
+                             cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+        assert cli.returncode == 0, cli.stderr
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_partial_frozen_recovery_clears_stop_but_keeps_partial(monkeypatch):
+    import bili_radar.web.tasks as task_module
+
+    tmp = ROOT / "data" / "_test_w3_partial_stop"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _client(tmp)
+        run = Run.create(tmp / "runs", "部分恢复", {"mode": "ranking", "rid": 0})
+        query = {"mode": "ranking", "source": "ranking", "rid": 0, "limit": 10}
+        run.write_json("manifest.json", {"run_id": run.path.name, "query": query,
+                                         "stages": {"discover": {"coverage": "partial", "stopped": "budget_exhausted"}}})
+        run.write_json("videos.json", {"query": query,
+                                      "coverage": {"value": "partial", "stop_reason": "budget_exhausted",
+                                                   "selected_count": 1},
+                                      "videos": [{"bvid": "BV1partial01", "rank": 1}]})
+        run.write_json("discovery/stopped.json", {"reason": "budget_exhausted"})
+        before = hashlib.sha256((run.path / "videos.json").read_bytes()).hexdigest()
+
+        class FakeClient:
+            stats = {"requests": 1}
+
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(task_module, "BiliClient", FakeClient)
+        monkeypatch.setattr(task_module, "discover_ranking", lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("partial frozen discovery rerun")))
+        monkeypatch.setattr(task_module, "discover", lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("partial frozen discovery rerun")))
+        monkeypatch.setattr(task_module, "fetch_run", lambda *a, **k: {"count": 1, "material_count": 1})
+        monkeypatch.setattr(task_module, "transcribe_run", lambda *a, **k: {"count": 1, "usable": 1, "results": []})
+        old = app.state.task_store.create(run.path.name, "pipeline", query, "partial-old")
+        app.state.task_store.update(old["task_id"], status="failed")
+        resumed = client.post(f"/api/tasks/{old['task_id']}/resume")
+        assert resumed.status_code == 200
+        final = _wait(client, resumed.json()["task"]["task_id"])
+        assert final["status"] == "succeeded"
+        assert not (run.path / "discovery" / "stopped.json").exists()
+        assert hashlib.sha256((run.path / "videos.json").read_bytes()).hexdigest() == before
+        assert run.read_json("videos.json")["coverage"]["value"] == "partial"
+
+        failed_old = app.state.task_store.create(run.path.name, "pipeline", query, "partial-blocked")
+        app.state.task_store.update(failed_old["task_id"], status="failed")
+        LimitStore(tmp / "state" / "limits.json").mark_stopped("daily_budget")
+        blocked = client.post(f"/api/tasks/{failed_old['task_id']}/resume")
+        assert blocked.status_code == 409
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_ranking_budget_exception_writes_stop_and_failed_execution(monkeypatch):
+    import bili_radar.web.tasks as task_module
+    from bili_radar.http import BudgetExceeded
+
+    tmp = ROOT / "data" / "_test_w3_ranking_budget"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _client(tmp)
+        class FakeClient:
+            stats = {"requests": 0}
+
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(task_module, "BiliClient", FakeClient)
+        monkeypatch.setattr(task_module, "discover_ranking", lambda *a, **k: (_ for _ in ()).throw(
+            BudgetExceeded("ranking budget exceeded")))
+        task = client.post("/api/runs", json={"mode": "ranking", "rid": 0, "limit": 10}).json()["task"]
+        final = _wait(client, task["task_id"])
+        assert final["status"] == "failed"
+        run = Run(tmp / "runs" / final["run_id"])
+        assert (run.path / "discovery" / "stopped.json").is_file()
+        manifest = run.read_json("manifest.json")
+        discover = [item for item in manifest["executions"] if item["stage"] == "discover"]
+        assert discover and discover[-1]["success"] is False
+
+        def good_ranking(client, options):
+            return {"query": {"source": "ranking", "rid": 0, "snapshot_id": "recover-snap"},
+                    "ranking": {}, "coverage": {"value": "complete", "selected_count": 1},
+                    "videos": [{"bvid": "BV1rankrec01", "rank": 1}]}
+
+        monkeypatch.setattr(task_module, "discover_ranking", good_ranking)
+        monkeypatch.setattr(task_module, "fetch_run", lambda *a, **k: {"count": 1, "material_count": 1})
+        monkeypatch.setattr(task_module, "transcribe_run", lambda *a, **k: {"count": 1, "usable": 1, "results": []})
+        resumed = client.post(f"/api/tasks/{task['task_id']}/resume")
+        assert resumed.status_code == 200
+        recovered = _wait(client, resumed.json()["task"]["task_id"])
+        assert recovered["status"] == "succeeded"
+        assert not (run.path / "discovery" / "stopped.json").exists()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_source_conflict_rejected():
+    tmp = ROOT / "data" / "_test_w3_source"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _client(tmp)
+        assert client.post("/api/runs", json={"mode": "keyword", "keyword": "x",
+                                              "source": "ranking"}).status_code == 400
+        run = Run.create(tmp / "runs", "源", {"mode": "keyword", "keyword": "x"})
+        query = {"mode": "keyword", "source": "keyword", "keyword": "x", "limit": 10}
+        run.write_json("manifest.json", {"run_id": run.path.name, "query": query})
+        run.write_json("videos.json", {"query": query, "coverage": {"value": "queued"}, "videos": []})
+        assert client.post("/api/tasks", json={"run_id": run.path.name, "type": "discover",
+                                               "params": {"source": "ranking"}}).status_code == 400
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_cancel_preserves_partial_result_and_requests(monkeypatch):
+    import bili_radar.web.tasks as task_module
+
+    tmp = ROOT / "data" / "_test_w3_cancel_result"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _client(tmp)
+        class FakeClient:
+            stats = {"requests": 1}
+
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def close(self):
+                pass
+
+        def discover(client, options):
+            client.stats["requests"] += 1
+            return {"query": {"keyword": options.keyword, "source": "keyword"},
+                    "coverage": {"value": "complete", "stop_reason": "natural_end",
+                                 "selected_count": 1},
+                    "videos": [{"bvid": "BV1cancel001", "rank": 1}]}
+
+        def slow_fetch(client, run, options, log=None):
+            client.stats["requests"] += 1
+            time.sleep(0.5)
+            return {"count": 1, "material_count": 1}
+
+        monkeypatch.setattr(task_module, "BiliClient", FakeClient)
+        monkeypatch.setattr(task_module, "discover", discover)
+        monkeypatch.setattr(task_module, "fetch_run", slow_fetch)
+        task = client.post("/api/runs", json={"mode": "keyword", "keyword": "cancel-result"}).json()["task"]
+        deadline = time.time() + 5
+        while time.time() < deadline and client.get(f"/api/tasks/{task['task_id']}").json()["phase"] != "fetch":
+            time.sleep(0.02)
+        assert client.post(f"/api/tasks/{task['task_id']}/cancel").status_code == 200
+        final = _wait(client, task["task_id"])
+        assert final["status"] == "canceled"
+        assert final["result"]["selected"] == 1
+        assert final["result"]["requests"] >= 2
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_partial_fetch_result_is_partial_and_retryable(monkeypatch):
+    import bili_radar.web.tasks as task_module
+
+    tmp = ROOT / "data" / "_test_w3_partial_result"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _client(tmp)
+        class FakeClient:
+            stats = {"requests": 1}
+
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(task_module, "BiliClient", FakeClient)
+        monkeypatch.setattr(task_module, "discover", lambda client, options: {
+            "query": {"keyword": options.keyword, "source": "keyword"},
+            "coverage": {"value": "complete", "stop_reason": "natural_end", "selected_count": 2},
+            "videos": [{"bvid": "BV1ok000001", "rank": 1}, {"bvid": "BV1bad00001", "rank": 2}]})
+        monkeypatch.setattr(task_module, "fetch_run", lambda *a, **k: {
+            "count": 2, "material_count": 1, "status": {"ok": 1, "failed": 1},
+            "results": [{"bvid": "BV1ok000001", "status": "ok"},
+                        {"bvid": "BV1bad00001", "status": "failed", "error": "network"}]})
+        monkeypatch.setattr(task_module, "transcribe_run", lambda *a, **k: {
+            "count": 2, "usable": 1, "results": [
+                {"bvid": "BV1ok000001", "status": "ok"},
+                {"bvid": "BV1bad00001", "status": "failed", "reason": "asr"}]})
+        task = client.post("/api/runs", json={"mode": "keyword", "keyword": "partial"}).json()["task"]
+        final = _wait(client, task["task_id"])
+        assert final["status"] == "succeeded"
+        assert final["result"]["status"] == "partial"
+        stages = {item["stage"] for item in final["result"]["retryable"]}
+        assert "fetch" in stages and "transcribe" in stages
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

@@ -125,7 +125,7 @@ bili-radar metrics --run-dir <run_dir> --gui-dir data/gui
   - `test_quality_requires_current_language_stage_and_page`
   - `test_import_rolls_back_mid_write_failure`
 - `bili-radar metrics` CLI 与 API 均验证 4/5；
-- P1-1 不等长分 P：P2 默认窗口按 220 秒生成，语言区间/质量校订 page=2；P1/P2 往返恢复各自记录；
+- P1-1 不等长分 P：P1=352 秒、P2=220 秒，P2 窗口 0–30/88–132/190–220，语言区间/质量校订 page=2；P1/P2 往返恢复各自记录；
 - P1-2 非整数/非法页码：顶层与子记录 1.5/0/999 均 400，不改变 A8-L / revision / events；
 - P1-3 写入失败：模拟第 3 条写入异常，回滚新文件与 events，保留导入前记录，故障解除后重试成功；
 - P2-2：`Range: bytes=-100` 返回末尾 100 字节，`Content-Range` 与长度精确；

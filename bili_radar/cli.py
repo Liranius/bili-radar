@@ -653,9 +653,10 @@ def _run_reviews(args: argparse.Namespace) -> int:
 
     run = Run.resolve(args.run_dir, args.runs_dir)
     store = ReviewStore(Path(args.gui_dir))
-    imported = import_m4(run, store)
-    metrics = compute(run, store, video_rows(run.path.name, run.path))
-    store.write_metrics(run.path.name, metrics)
+    with store.run_lock(run.path.name):
+        imported = import_m4(run, store)
+        metrics = compute(run, store, video_rows(run.path.name, run.path))
+        store.write_metrics(run.path.name, metrics)
     print(json.dumps({"run_id": run.path.name, "imported": imported, "a8l": metrics},
                      ensure_ascii=False, indent=2))
     return 0

@@ -13,6 +13,12 @@ import threading
 import time
 from pathlib import Path
 
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+    import msvcrt
+
 from .asr import now_iso
 from .web.safe import BVID_RE, UnsafeRunPath, ensure_safe_run
 
@@ -21,6 +27,57 @@ CLASSIFICATIONS = {"L", "N", "M", "U"}
 QUALITY_STATUS = {"pass", "fail", "pending"}
 RUN_ID_RE = re.compile(r"^[^/\\\x00]+$")
 _LOCK = threading.RLock()
+_RUN_LOCKS: dict[str, "_RunFileLock"] = {}
+_RUN_LOCKS_GUARD = threading.Lock()
+
+
+class _RunFileLock:
+    def __init__(self, path: Path):
+        self.path = path
+        self.thread_lock = threading.RLock()
+        self.depth = 0
+        self.handle = None
+
+    def _open_locked(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        handle = self.path.open("a+b")
+        handle.seek(0, os.SEEK_END)
+        if handle.tell() == 0:
+            handle.write(b"\0")
+            handle.flush()
+        handle.seek(0)
+        if fcntl is not None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        else:
+            while True:
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    time.sleep(0.02)
+        self.handle = handle
+
+    def __enter__(self):
+        self.thread_lock.acquire()
+        if self.depth == 0:
+            self._open_locked()
+        self.depth += 1
+        return self
+
+    def __exit__(self, *exc):
+        self.depth -= 1
+        if self.depth == 0 and self.handle is not None:
+            try:
+                if fcntl is not None:
+                    fcntl.flock(self.handle.fileno(), fcntl.LOCK_UN)
+                else:
+                    self.handle.seek(0)
+                    msvcrt.locking(self.handle.fileno(), msvcrt.LK_UNLCK, 1)
+            finally:
+                self.handle.close()
+                self.handle = None
+        self.thread_lock.release()
+        return False
 
 
 class ReviewError(ValueError):
@@ -116,8 +173,15 @@ class ReviewStore:
             raise ReviewError("复核路径越界") from None
         return path
 
-    def locked(self):
-        return _LOCK
+    def run_lock(self, run_id: str):
+        path = self._run_dir(run_id) / "reviews" / ".write.lock"
+        key = str(path.resolve())
+        with _RUN_LOCKS_GUARD:
+            lock = _RUN_LOCKS.get(key)
+            if lock is None:
+                lock = _RunFileLock(path)
+                _RUN_LOCKS[key] = lock
+            return lock
 
     def review_path(self, run_id: str, kind: str, bvid: str) -> Path:
         return self._path(run_id, kind, bvid)
@@ -172,7 +236,7 @@ class ReviewStore:
                payload: dict, *, expected_revision: int | None = None,
                fingerprints: dict | None = None) -> dict:
         ensure_safe_run(run_path)
-        with _LOCK:
+        with self.run_lock(run_id):
             document = self._load(run_id, kind, bvid)
             revisions = document["revisions"]
             latest_revision = int(revisions[-1].get("revision") or 0) if revisions else 0
@@ -361,16 +425,17 @@ class ReviewStore:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
 
     def write_metrics(self, run_id: str, payload: dict) -> None:
-        run_dir = self._run_dir(run_id)
-        path = run_dir / "a8l.json"
-        try:
-            path.parent.resolve().relative_to(run_dir)
-        except ValueError:
-            raise ReviewError("复核路径越界") from None
-        run_dir.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp, path)
+        with self.run_lock(run_id):
+            run_dir = self._run_dir(run_id)
+            path = run_dir / "a8l.json"
+            try:
+                path.parent.resolve().relative_to(run_dir)
+            except ValueError:
+                raise ReviewError("复核路径越界") from None
+            run_dir.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp, path)
 
     def quality_effective(self, language: dict | None, quality: dict | None) -> bool:
         if not language or not quality:

@@ -159,7 +159,7 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
             return "pending"
         if language.get("classification") in ("N", "U"):
             return "done"
-        if reviews.quality_effective(language, quality):
+        if reviews.quality_effective(language, quality) and quality.get("status") in {"pass", "fail"}:
             return "done"
         return "language_done"
 
@@ -237,7 +237,8 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
             "quality_current_status": (quality.get("status") if effective else "pending"),
             "language_stale": bool(language and reviews._is_stale(path, language)),
             "quality_stale": bool(quality and reviews._is_stale(path, quality)),
-            "status": "done" if language and (effective or language.get("classification") in ("N", "U")) else "pending",
+            "status": "done" if language and ((effective and quality.get("status") in {"pass", "fail"})
+                                               or language.get("classification") in ("N", "U")) else "pending",
         }
         pages = []
         for page in detail.get("transcript", {}).get("pages") or []:
@@ -359,7 +360,7 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
             expected = int(header.strip('"'))
         except ValueError:
             raise HTTPException(status_code=400, detail="If-Match 必须是 revision") from None
-        with reviews.locked():
+        with reviews.run_lock(run_id):
             record = reviews.append(run_id, path, kind, bvid, payload, expected_revision=expected)
             rows = video_rows(run_id, path)
             a8l = compute_a8l(Run(path), reviews, rows)
@@ -379,7 +380,7 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
     @app.post("/api/runs/{run_id}/reviews/import")
     def import_reviews(run_id: str) -> dict:
         path = resolve(run_id)
-        with reviews.locked():
+        with reviews.run_lock(run_id):
             try:
                 result = import_m4(Run(path), reviews)
             except FileNotFoundError:

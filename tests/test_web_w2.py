@@ -351,20 +351,22 @@ def test_invalid_reviews_are_rejected_without_mutation():
         rank8 = next(item for item in reviews if item["rank"] == 8)
         bad_quality = {
             "classification": "L", "status": "pass", "page": 999,
-            "clips": [], "corrections": [], "basis": "invalid",
+            "language_revision": 1, "clips": [], "corrections": [], "basis": "invalid",
         }
         assert client.put(f"/api/runs/{M4}/reviews/transcript/{RANK_8}",
                           json=bad_quality, headers={"If-Match": str(rank8["quality"]["revision"])}).status_code == 400
         bad_time = {
             "classification": "L", "status": "pass", "page": 1,
-            "clips": [], "corrections": [{"start_s": 5, "end_s": 1, "asr": "x", "corrected": "y"}],
+            "language_revision": 1, "clips": [],
+            "corrections": [{"start_s": 5, "end_s": 1, "asr": "x", "corrected": "y"}],
             "basis": "invalid",
         }
         assert client.put(f"/api/runs/{M4}/reviews/transcript/{RANK_8}",
                           json=bad_time, headers={"If-Match": str(rank8["quality"]["revision"])}).status_code == 400
         bad_asr = {
             "classification": "L", "status": "pass", "page": 1,
-            "clips": [], "corrections": [{"start_s": 0, "end_s": 3.72, "asr": "完全不存在", "corrected": "y"}],
+            "language_revision": 1, "clips": [],
+            "corrections": [{"start_s": 0, "end_s": 3.72, "asr": "完全不存在", "corrected": "y"}],
             "basis": "invalid",
         }
         assert client.put(f"/api/runs/{M4}/reviews/transcript/{RANK_8}",
@@ -407,7 +409,7 @@ def test_invalid_child_pages_do_not_change_a8l():
         assert response.json()["a8l"]["numerator"] == 3
         events = (tmp / "gui" / M4 / "reviews" / "events.jsonl").read_text(encoding="utf-8").splitlines()
         base = {"classification": "L", "status": "pass", "page": 1,
-                "clips": [], "corrections": [], "basis": "invalid"}
+                "language_revision": 1, "clips": [], "corrections": [], "basis": "invalid"}
         assert client.put(f"/api/runs/{M4}/reviews/transcript/{RANK_8}",
                           json={**base, "page": 0}, headers={"If-Match": str(pending_revision)}).status_code == 400
         assert client.put(f"/api/runs/{M4}/reviews/transcript/{RANK_8}",
@@ -478,7 +480,7 @@ def test_non_integer_pages_rejected():
         pending_revision = response.json()["record"]["revision"]
         assert response.json()["a8l"]["numerator"] == 3
         base = {"classification": "L", "status": "pass", "page": 1.5,
-                "clips": [], "corrections": [], "basis": "bad"}
+                "language_revision": 1, "clips": [], "corrections": [], "basis": "bad"}
         assert client.put(f"/api/runs/{M4}/reviews/transcript/{RANK_8}",
                           json=base, headers={"If-Match": str(pending_revision)}).status_code == 400
         assert client.put(f"/api/runs/{M4}/reviews/transcript/{RANK_8}",
@@ -612,13 +614,19 @@ def test_quality_requires_current_language_stage_and_page():
                           json={"classification": "N", "page": 1, "windows": windows},
                           headers={"If-Match": str(language_revision)}).status_code == 200
         quality_revision = rank8["quality"]["revision"]
-        assert client.put(f"/api/runs/{M4}/reviews/transcript/{RANK_8}",
-                          json=quality, headers={"If-Match": str(quality_revision)}).status_code == 400
+        n_response = client.put(f"/api/runs/{M4}/reviews/transcript/{RANK_8}",
+                                json={**quality, "language_revision": language_revision + 1},
+                                headers={"If-Match": str(quality_revision)})
+        assert n_response.status_code == 400
+        assert "L/M" in n_response.json()["error"]["message"]
         assert client.put(f"/api/runs/{M4}/reviews/language/{RANK_8}",
                           json={"classification": "L", "page": 1, "windows": windows},
                           headers={"If-Match": str(language_revision + 1)}).status_code == 200
-        assert client.put(f"/api/runs/{M4}/reviews/transcript/{RANK_8}",
-                          json={**quality, "page": 2}, headers={"If-Match": str(quality_revision)}).status_code == 400
+        page_response = client.put(f"/api/runs/{M4}/reviews/transcript/{RANK_8}",
+                                   json={**quality, "page": 2, "language_revision": language_revision + 2},
+                                   headers={"If-Match": str(quality_revision)})
+        assert page_response.status_code == 400
+        assert "分 P" in page_response.json()["error"]["message"]
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -739,5 +747,135 @@ def test_import_does_not_rollback_concurrent_manual_save():
         imported = import_m4(run, store)
         assert imported["language"] + imported["quality"] > 0
         assert client.get(f"/api/runs/{M4}/metrics/a8l").json()["numerator"] == 4
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+def test_cli_import_does_not_rollback_web_save_cross_process():
+    import os
+    import subprocess
+    import sys
+    import threading
+    import time
+    from fastapi.testclient import TestClient
+
+    tmp = ROOT / "data" / "_test_w2_cross_process"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        client = _client(tmp)
+        other = TestClient(client.app)
+        other.get("/api/session?token=test-token")
+        run = ROOT / "data" / "runs" / M4
+        videos = json.loads((run / "videos.json").read_text(encoding="utf-8"))["videos"]
+        bvid = next(item["bvid"] for item in videos if item["rank"] == 10)
+        ready = tmp / "ready"
+        release = tmp / "release"
+        error = tmp / "error"
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(ROOT)
+        worker = subprocess.Popen([
+            sys.executable, str(ROOT / "tests" / "_w2_import_worker.py"),
+            "--run-dir", str(run), "--gui-dir", str(tmp / "gui"),
+            "--ready", str(ready), "--release", str(release), "--error", str(error),
+        ], env=env)
+        deadline = time.time() + 15
+        while not ready.exists() and time.time() < deadline:
+            time.sleep(0.05)
+        assert ready.exists()
+        payload = {"classification": "N", "page": 1, "basis": "cross-process manual save",
+                   "windows": [{"label": "开头", "start_s": 0, "end_s": 30}]}
+        result = {}
+
+        def save():
+            response = other.put(f"/api/runs/{M4}/reviews/language/{bvid}", json=payload,
+                                 headers={"If-Match": "0"})
+            result["status"] = response.status_code
+            result["body"] = response.json()
+
+        saver = threading.Thread(target=save)
+        saver.start()
+        saver.join(0.3)
+        assert saver.is_alive(), result
+        release.write_text("go", encoding="utf-8")
+        worker.wait(timeout=15)
+        saver.join(15)
+        assert result.get("status") == 200, result
+        assert "PermissionError" in error.read_text(encoding="utf-8") or "OSError" in error.read_text(encoding="utf-8")
+        stored = client.app.state.reviews.latest(M4, "language", bvid)
+        assert stored and stored["basis"] == "cross-process manual save"
+        assert client.post(f"/api/runs/{M4}/reviews/import").status_code == 200
+        assert client.get(f"/api/runs/{M4}/metrics/a8l").json()["numerator"] == 4
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+def test_pending_quality_is_not_marked_done():
+    tmp = ROOT / "data" / "_test_w2_pending_state"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        client = _client(tmp)
+        assert client.post(f"/api/runs/{M4}/reviews/import").status_code == 200
+        reviews = client.get(f"/api/runs/{M4}/reviews").json()["reviews"]
+        rank8 = next(item for item in reviews if item["rank"] == 8)
+        quality_revision = rank8["quality"]["revision"]
+        quality = {"classification": "L", "status": "pending", "page": 1,
+                   "language_revision": 1, "clips": [], "corrections": [], "basis": "pending"}
+        response = client.put(f"/api/runs/{M4}/reviews/transcript/{RANK_8}",
+                              json=quality, headers={"If-Match": str(quality_revision)})
+        assert response.status_code == 200
+        assert response.json()["a8l"]["numerator"] == 3
+        row = next(item for item in client.get(f"/api/runs/{M4}/reviews").json()["reviews"]
+                   if item["rank"] == 8)
+        assert row["quality_effective"] is True
+        assert row["quality_current_status"] == "pending"
+        videos = client.get(f"/api/runs/{M4}/videos").json()["videos"]
+        assert next(item for item in videos if item["bvid"] == archive_field("m4Video8"))["review_status"] == "language_done"
+        pending = client.get(f"/api/runs/{M4}/videos?filter=review").json()["videos"]
+        assert archive_field("m4Video8") in {item["bvid"] for item in pending}
+        assert client.get(f"/api/runs/{M4}/videos/{RANK_8}").json()["review"]["status"] == "pending"
+        pass_payload = {**quality, "status": "pass", "basis": "restored"}
+        assert client.put(f"/api/runs/{M4}/reviews/transcript/{RANK_8}",
+                          json=pass_payload, headers={"If-Match": str(quality_revision + 1)}).json()["a8l"]["numerator"] == 4
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+def test_quality_requires_language_revision():
+    tmp = ROOT / "data" / "_test_w2_language_revision_required"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        client = _client(tmp)
+        assert client.post(f"/api/runs/{M4}/reviews/import").status_code == 200
+        rank8 = next(item for item in client.get(f"/api/runs/{M4}/reviews").json()["reviews"]
+                     if item["rank"] == 8)
+        response = client.put(f"/api/runs/{M4}/reviews/transcript/{RANK_8}",
+                              json={"classification": "L", "status": "pass", "page": 1,
+                                    "clips": [], "corrections": []},
+                              headers={"If-Match": str(rank8["quality"]["revision"])})
+        assert response.status_code == 400
+        assert "language_revision" in response.json()["error"]["message"]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+def test_invalid_reason_messages_are_specific():
+    tmp = ROOT / "data" / "_test_w2_error_reasons"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        client = _client(tmp)
+        assert client.post(f"/api/runs/{M4}/reviews/import").status_code == 200
+        rank8 = next(item for item in client.get(f"/api/runs/{M4}/reviews").json()["reviews"]
+                     if item["rank"] == 8)
+        revision = rank8["quality"]["revision"]
+        base = {"classification": "L", "status": "pass", "page": 1,
+                "language_revision": 1, "clips": [], "corrections": [], "basis": "x"}
+
+        def error(payload):
+            response = client.put(f"/api/runs/{M4}/reviews/transcript/{RANK_8}",
+                                  json=payload, headers={"If-Match": str(revision)})
+            assert response.status_code == 400
+            return response.json()["error"]["message"]
+
+        assert "分 P" in error({**base, "page": 999})
+        assert "子记录分 P" in error({**base, "clips": [{"page": 999, "start_s": 0, "end_s": 1, "result": "match"}]})
+        assert "子记录分 P" in error({**base, "corrections": [{"page": 999, "start_s": 0, "end_s": 3.72, "asr": "x", "corrected": "y"}]})
+        assert "校订时间" in error({**base, "corrections": [{"start_s": 5, "end_s": 1, "asr": "x", "corrected": "y"}]})
+        assert "校订原句" in error({**base, "corrections": [{"start_s": 0, "end_s": 3.72, "asr": "不存在", "corrected": "y"}]})
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

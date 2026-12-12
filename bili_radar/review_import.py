@@ -104,7 +104,7 @@ def _quality_payload(record: dict, review_record: dict, corrections_source: list
 def import_m4(run: Run, store: ReviewStore,
               review_path: Path | None = None,
               a8l_path: Path | None = None) -> dict:
-    with store.locked():
+    with store.run_lock(run.path.name):
         return _import_m4(run, store, review_path, a8l_path)
 
 

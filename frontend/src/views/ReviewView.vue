@@ -148,7 +148,7 @@ async function loadDetail() {
       windows: lang?.windows?.length ? JSON.parse(JSON.stringify(lang.windows)) : defaultWindows(duration),
       spanStart: Number(lang?.language_span?.[0] ?? 0),
       spanEnd: Number(lang?.language_span?.[1] ?? Math.round(duration)),
-      status: qual?.quality_effective ? qual.status : 'pending',
+      status: row?.quality_current_status || (qual?.quality_effective ? qual.status : 'pending'),
       qualityBasis: qual?.basis || '',
       corrections: qual?.corrections?.length ? JSON.parse(JSON.stringify(qual.corrections)) : [],
       clips: qual?.clips?.length ? JSON.parse(JSON.stringify(qual.clips)) : [],

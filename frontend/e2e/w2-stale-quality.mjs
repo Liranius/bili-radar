@@ -54,8 +54,61 @@ try {
   if (Number(restored.numerator) !== 4 || Number(restored.denominator) !== 5) {
     throw new Error(`fresh quality did not restore: ${restored.numerator}/${restored.denominator}`)
   }
+
+  // 有效 pass 无修改保存：状态和 A8-L 不变
+  await pageA.reload({ waitUntil: 'networkidle' })
+  await pageA.getByRole('button', { name: '2. 质量复核' }).click()
+  await pageA.waitForSelector('.quality-status .choice.selected')
+  if ((await pageA.locator('.quality-status .choice.selected').innerText()).trim() !== 'pass') {
+    throw new Error('effective pass not restored into form')
+  }
+  await pageA.getByRole('button', { name: '保存质量复核' }).click()
+  await pageA.waitForSelector('text=质量复核已保存')
+  const passNoop = await a8l(pageA)
+  if (Number(passNoop.numerator) !== 4) throw new Error('pass no-op changed A8-L')
+  await pageA.getByRole('button', { name: '2. 质量复核' }).click()
+  await pageA.waitForSelector('text=保存质量复核')
+
+  // 有效 fail 无修改保存：仍为 fail
+  await pageA.getByRole('button', { name: 'fail' }).click()
+  await pageA.getByRole('button', { name: '保存质量复核' }).click()
+  await pageA.waitForSelector('text=质量复核已保存')
+  await pageA.reload({ waitUntil: 'networkidle' })
+  await pageA.getByRole('button', { name: '2. 质量复核' }).click()
+  if ((await pageA.locator('.quality-status .choice.selected').innerText()).trim() !== 'fail') {
+    throw new Error('effective fail not restored into form')
+  }
+  await pageA.getByRole('button', { name: '保存质量复核' }).click()
+  await pageA.waitForSelector('text=质量复核已保存')
+  if (Number((await a8l(pageA)).numerator) !== 3) throw new Error('fail no-op changed A8-L')
+  await pageA.getByRole('button', { name: '2. 质量复核' }).click()
+  await pageA.waitForSelector('text=保存质量复核')
+
+  // 显式 pending：A8-L 3/5，视频进入待复核筛选
+  await pageA.getByRole('button', { name: 'pending' }).click()
+  await pageA.getByRole('button', { name: '保存质量复核' }).click()
+  await pageA.waitForSelector('text=质量复核已保存')
+  const pending = await a8l(pageA)
+  if (Number(pending.numerator) !== 3) throw new Error('pending did not lower A8-L')
+  const pendingRows = await pageA.evaluate(async (runId) => {
+    const response = await fetch(`/api/runs/${runId}/videos?filter=review`)
+    return (await response.json()).videos.map((item) => item.bvid)
+  }, runId)
+  if (!pendingRows.includes(bvid)) throw new Error('pending video missing from review filter')
+  await pageA.getByRole('button', { name: '2. 质量复核' }).click()
+  await pageA.waitForSelector('text=保存质量复核')
+
+  // 恢复有效 pass
+  await pageA.getByRole('button', { name: 'pass' }).click()
+  await pageA.getByRole('button', { name: '保存质量复核' }).click()
+  await pageA.waitForSelector('text=质量复核已保存')
+  const final = await a8l(pageA)
+  if (Number(final.numerator) !== 4) throw new Error('final pass did not restore A8-L')
   console.log(JSON.stringify({ ok: true, stale: `${afterStale.numerator}/${afterStale.denominator}`,
-                               restored: `${restored.numerator}/${restored.denominator}` }, null, 2))
+                               restored: `${restored.numerator}/${restored.denominator}`,
+                               passNoop: `${passNoop.numerator}/${passNoop.denominator}`,
+                               pending: `${pending.numerator}/${pending.denominator}`,
+                               final: `${final.numerator}/${final.denominator}` }, null, 2))
 } finally {
   await browser.close()
 }

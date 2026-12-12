@@ -250,7 +250,7 @@ class TaskManager:
             if not 1 <= limit <= 10:
                 raise TaskError("limit 必须在 1–10 之间")
             params = {**params, "rid": rid, "limit": limit}
-        payload = {"mode": mode, **params}
+        payload = {"mode": mode, "source": mode, **params}
         idem = key or hashlib.sha256(_json(payload).encode("utf-8")).hexdigest()
         existing = self.store.get_by_idempotency(idem)
         if existing:
@@ -263,6 +263,11 @@ class TaskManager:
         manifest["mode"] = mode
         manifest["query"] = payload
         run.write_json("manifest.json", manifest)
+        run.write_json("videos.json", {
+            "run_id": run.path.name, "query": payload,
+            "coverage": {"value": "queued", "selected_count": 0},
+            "videos": [],
+        })
         task = self.store.create(run.path.name, "pipeline", payload, idem)
         self.executor.submit(self._run, task["task_id"])
         return task

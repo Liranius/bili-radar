@@ -45,6 +45,7 @@ def test_create_run_idempotency_and_artifacts():
         task = _wait(client, first.json()["task"]["task_id"])
         assert task["status"] == "succeeded"
         assert (tmp / "runs" / run_id / "videos.json").is_file()
+        r = client.get(f"/api/runs/{run_id}"); assert r.status_code == 200, (r.status_code, r.text); assert r.json()["mode"] == "keyword"
         cli = subprocess.run([sys.executable, "-m", "bili_radar", "metrics",
                               "--run-dir", run_id, "--runs-dir", str(tmp / "runs"),
                               "--gui-dir", str(tmp / "gui"), "--quiet"],
@@ -78,6 +79,7 @@ def test_cancel_and_resume_task():
         new_id = resumed.json()["task_id"]
         assert new_id != task_id
         assert _wait(client, new_id)["status"] == "succeeded"
+        r = client.get(f"/api/runs/{response.json()['run_id']}"); assert r.status_code == 200, (r.status_code, r.text); assert r.json()["mode"] == "ranking"
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

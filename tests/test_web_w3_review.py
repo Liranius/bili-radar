@@ -1,0 +1,519 @@
+from __future__ import annotations
+
+from archive_refs import archive_field
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+ROOT = Path(__file__).resolve().parents[1]
+from bili_radar.limits import LimitStore  # noqa: E402
+from bili_radar.reviews import _RunFileLock  # noqa: E402
+from bili_radar.run import Run  # noqa: E402
+from bili_radar.web.app import create_app  # noqa: E402
+from bili_radar.web.tasks import TaskManager, TaskStore  # noqa: E402
+
+
+def _client(tmp: Path, *, stub: bool = False):
+    app = create_app(runs_dir=tmp / "runs", state_dir=tmp / "state",
+                     gui_dir=tmp / "gui", token="w3", test_mode=True, task_stub=stub)
+    client = TestClient(app)
+    assert client.get("/api/session?token=w3").status_code == 200
+    return app, client
+
+
+def _wait(client: TestClient, task_id: str, timeout: float = 8.0) -> dict:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        task = client.get(f"/api/tasks/{task_id}").json()
+        if task["status"] in {"succeeded", "failed", "canceled", "interrupted"}:
+            return task
+        time.sleep(0.04)
+    raise AssertionError("task timeout")
+
+
+def _frozen_run(tmp: Path) -> Run:
+    run = Run.create(tmp / "runs", "冻结榜单", {"mode": "ranking", "rid": 0})
+    query = {"mode": "ranking", "source": "ranking", "rid": 0, "limit": 10,
+             "snapshot_id": "snap-frozen"}
+    run.write_json("manifest.json", {"schema_version": 1, "run_id": run.path.name,
+                                     "mode": "ranking", "query": query, "stages": {},
+                                     "executions": []})
+    videos = {"run_id": run.path.name, "query": query,
+              "coverage": {"value": "complete", "selected_count": 1, "returned": 1},
+              "videos": [{"bvid": "BV1frozen001", "rank": 1, "title": "frozen"}]}
+    run.write_json("videos.json", videos)
+    run.write_json("discovery/ranking-0-snap-frozen.json", {"snapshot_id": "snap-frozen"})
+    run.write_json("enrich/BV1frozen001.json", {"bvid": "BV1frozen001"})
+    return run
+
+
+def test_resume_frozen_does_not_rediscover(monkeypatch):
+    import bili_radar.web.tasks as task_module
+
+    tmp = ROOT / "data" / "_test_w3_frozen_resume"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _client(tmp)
+        run = _frozen_run(tmp)
+        before = hashlib.sha256((run.path / "videos.json").read_bytes()).hexdigest()
+        called = {"discover": 0, "fetch": 0, "transcribe": 0}
+
+        class FakeClient:
+            stats = {"requests": 1}
+
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def close(self):
+                pass
+
+        def fail_discover(*args, **kwargs):
+            called["discover"] += 1
+            raise AssertionError("frozen discovery was called")
+
+        def fake_fetch(client, run, options, log=None):
+            called["fetch"] += 1
+            return {"count": 1, "material_count": 1, "comments_total": 0, "danmaku_total": 0}
+
+        def fake_transcribe(client, run, options, log=None):
+            called["transcribe"] += 1
+            return {"count": 1, "usable": 1, "chars_total": 10, "results": []}
+
+        monkeypatch.setattr(task_module, "BiliClient", FakeClient)
+        monkeypatch.setattr(task_module, "discover_ranking", fail_discover)
+        monkeypatch.setattr(task_module, "discover", fail_discover)
+        monkeypatch.setattr(task_module, "fetch_run", fake_fetch)
+        monkeypatch.setattr(task_module, "transcribe_run", fake_transcribe)
+        store = app.state.task_store
+        task = store.create(run.path.name, "pipeline",
+                            {"mode": "ranking", "source": "ranking", "rid": 0, "limit": 10},
+                            "old-failed")
+        store.update(task["task_id"], status="failed")
+        resumed = client.post(f"/api/tasks/{task['task_id']}/resume")
+        assert resumed.status_code == 200
+        final = _wait(client, resumed.json()["task"]["task_id"])
+        assert final["status"] == "succeeded"
+        assert called == {"discover": 0, "fetch": 1, "transcribe": 1}
+        assert hashlib.sha256((run.path / "videos.json").read_bytes()).hexdigest() == before
+        assert [item["bvid"] for item in run.read_json("videos.json")["videos"]] == ["BV1frozen001"]
+
+        # 已有冻结榜单禁止通过新任务隐式 discover
+        blocked = client.post("/api/tasks", json={"run_id": run.path.name, "type": "discover", "params": {}})
+        assert blocked.status_code == 409
+        assert hashlib.sha256((run.path / "videos.json").read_bytes()).hexdigest() == before
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_budget_precheck_and_partial_discovery(monkeypatch):
+    import bili_radar.web.tasks as task_module
+
+    tmp = ROOT / "data" / "_test_w3_budget"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _client(tmp)
+        LimitStore(tmp / "state" / "limits.json").mark_stopped("daily_budget")
+        response = client.post("/api/runs", json={"mode": "keyword", "keyword": "blocked"})
+        assert response.status_code == 409
+        assert list((tmp / "runs").glob("*")) == []
+        LimitStore(tmp / "state" / "limits.json").reset() if hasattr(LimitStore, "reset") else None
+
+        # 清除停止状态（测试辅助：直接写空限额文件）
+        (tmp / "state" / "limits.json").unlink(missing_ok=True)
+        class FakeClient:
+            stats = {"requests": 2}
+
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def close(self):
+                pass
+
+        def partial_discover(client, options):
+            return {"query": {"keyword": options.keyword, "source": "keyword"},
+                    "coverage": {"value": "partial", "selected_count": 1,
+                                 "stop_reason": "budget_exhausted"},
+                    "videos": [{"bvid": "BV1budget001", "rank": 1, "title": "partial"}]}
+
+        monkeypatch.setattr(task_module, "BiliClient", FakeClient)
+        monkeypatch.setattr(task_module, "discover", partial_discover)
+        task = client.post("/api/runs", json={"mode": "keyword", "keyword": "partial"}).json()["task"]
+        final = _wait(client, task["task_id"])
+        assert final["status"] == "failed"
+        assert final["phase"] == "blocked"
+        run_id = final["run_id"]
+        payload = json.loads((tmp / "runs" / run_id / "videos.json").read_text(encoding="utf-8"))
+        assert payload["coverage"]["value"] == "partial"
+        assert payload["videos"][0]["bvid"] == "BV1budget001"
+        assert final["result"]["selected"] == 1
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_gui_artifacts_match_cli_contract(monkeypatch):
+    import bili_radar.web.tasks as task_module
+
+    tmp = ROOT / "data" / "_test_w3_artifacts"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _client(tmp)
+        class FakeClient:
+            stats = {"requests": 3}
+
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def close(self):
+                pass
+
+        def fake_ranking(client, options):
+            return {"query": {"source": "ranking", "rid": 0, "snapshot_id": "snap-123456789abc",
+                              "snapshot_at": "2026-12-12", "filter_rules": {}},
+                    "ranking": {"note": "", "ranking_hash": "hash"},
+                    "coverage": {"value": "complete", "returned": 2, "candidate_count": 2,
+                                 "selected_count": 1},
+                    "videos": [{"bvid": "BV1artifact01", "rank": 1, "title": "a"}],
+                    "snapshot_items": [{"bvid": "BV1artifact01"}]}
+
+        def fake_fetch(client, run, options, log=None):
+            run.write_json("enrich/BV1artifact01.json", {"bvid": "BV1artifact01"})
+            return {"count": 1, "material_count": 1, "comments_total": 1, "danmaku_total": 1}
+
+        def fake_transcribe(client, run, options, log=None):
+            run.write_json("transcripts/BV1artifact01.json", {"bvid": "BV1artifact01", "status": "ok"})
+            return {"count": 1, "usable": 1, "chars_total": 20,
+                    "results": [{"bvid": "BV1artifact01", "status": "ok", "chars": 20}]}
+
+        monkeypatch.setattr(task_module, "BiliClient", FakeClient)
+        monkeypatch.setattr(task_module, "discover_ranking", fake_ranking)
+        monkeypatch.setattr(task_module, "fetch_run", fake_fetch)
+        monkeypatch.setattr(task_module, "transcribe_run", fake_transcribe)
+        task = client.post("/api/runs", json={"mode": "ranking", "rid": 0, "limit": 1}).json()["task"]
+        final = _wait(client, task["task_id"])
+        assert final["status"] == "succeeded"
+        run = Run(tmp / "runs" / final["run_id"])
+        videos = run.read_json("videos.json")
+        assert "snapshot_items" not in videos
+        assert list((run.path / "discovery").glob("ranking-0-*.json"))
+        manifest = run.read_json("manifest.json")
+        assert manifest["stages"]["discover"]["snapshot_id"] == "snap-123456789abc"
+        stages = [item["stage"] for item in manifest["executions"]]
+        assert {"discover", "fetch", "transcribe"}.issubset(stages)
+        assert all("duration_s" in item for item in manifest["executions"])
+        assert final["result"]["selected"] == 1
+        assert final["result"]["fetch"]["count"] == 1
+        assert final["result"]["transcribe"]["usable"] == 1
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_idempotent_concurrent_creation_has_no_orphan_run():
+    tmp = ROOT / "data" / "_test_w3_orphan"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _client(tmp)
+        app.state.tasks.stub = False
+        app.state.tasks.pipeline = lambda task_id, task: time.sleep(0.5)
+        results = []
+        lock = threading.Lock()
+
+        def create(key):
+            c = TestClient(app)
+            c.get("/api/session?token=w3")
+            response = c.post("/api/runs", json={"mode": "keyword", "keyword": "same"},
+                              headers={"Idempotency-Key": key})
+            with lock:
+                results.append((response.status_code, response.json()))
+
+        threads = [threading.Thread(target=create, args=("same-key",)) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+        assert all(code == 200 for code, _ in results)
+        assert len({body["task"]["task_id"] for _, body in results}) == 1
+        assert len({body["run_id"] for _, body in results}) == 1
+        assert len(list((tmp / "runs").glob("*"))) == 1
+
+        # 不同键：首个仍在运行，第二个必须 409，且不新增运行
+        other = client.post("/api/runs", json={"mode": "keyword", "keyword": "other"},
+                            headers={"Idempotency-Key": "other-key"})
+        assert other.status_code == 409
+        assert len(list((tmp / "runs").glob("*"))) == 1
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_cancel_running_is_canceling_then_terminal(monkeypatch):
+    tmp = ROOT / "data" / "_test_w3_canceling"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _client(tmp)
+        app.state.tasks.stub = False
+        app.state.tasks.pipeline = lambda task_id, task: time.sleep(0.6)
+        task = client.post("/api/runs", json={"mode": "keyword", "keyword": "cancel"}).json()["task"]
+        deadline = time.time() + 4
+        while time.time() < deadline and client.get(f"/api/tasks/{task['task_id']}").json()["status"] != "running":
+            time.sleep(0.02)
+        canceled = client.post(f"/api/tasks/{task['task_id']}/cancel")
+        assert canceled.json()["status"] == "canceling"
+        assert client.get("/api/state/limits").json()["active_tasks"] == 1
+        assert client.post("/api/runs", json={"mode": "keyword", "keyword": "blocked"}).status_code == 409
+        final = _wait(client, task["task_id"], timeout=5)
+        assert final["status"] == "canceled"
+        events = client.get(f"/api/tasks/{task['task_id']}").json()
+        assert events["status"] == "canceled"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_store_heartbeat_prevents_other_process_interrupt():
+    tmp = ROOT / "data" / "_test_w3_heartbeat"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        store = TaskStore(tmp / "state" / "tasks.sqlite")
+        manager = TaskManager(store, tmp / "runs", tmp / "state", stub=False)
+        manager.pipeline = lambda task_id, task: time.sleep(1.5)
+        task = manager.new_run("keyword", {"keyword": "heartbeat"}, "hb-key")
+        deadline = time.time() + 4
+        while time.time() < deadline and store.get(task["task_id"])["status"] != "running":
+            time.sleep(0.02)
+        assert store.get(task["task_id"])["status"] == "running"
+        other = TaskStore(tmp / "state" / "tasks.sqlite")
+        assert other.get(task["task_id"])["status"] == "running"
+        with store._connect() as conn:
+            conn.execute("UPDATE tasks SET heartbeat_epoch=0 WHERE task_id=?", (task["task_id"],))
+            conn.commit()
+        dead = TaskStore(tmp / "state" / "tasks.sqlite")
+        assert dead.get(task["task_id"])["status"] == "interrupted"
+        manager.shutdown()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_empty_ranking_completes_without_fetch(monkeypatch):
+    import bili_radar.web.tasks as task_module
+
+    tmp = ROOT / "data" / "_test_w3_empty"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _client(tmp)
+        called = {"fetch": 0}
+
+        class FakeClient:
+            stats = {"requests": 1}
+
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(task_module, "BiliClient", FakeClient)
+        monkeypatch.setattr(task_module, "discover_ranking", lambda client, options: {
+            "query": {"source": "ranking", "rid": 0, "snapshot_id": "empty-snap"},
+            "ranking": {},
+            "coverage": {"value": "empty", "selected_count": 0, "returned": 0},
+            "videos": [],
+        })
+        monkeypatch.setattr(task_module, "fetch_run", lambda *args, **kwargs: called.__setitem__("fetch", called["fetch"] + 1))
+        task = client.post("/api/runs", json={"mode": "ranking", "rid": 0, "limit": 10}).json()["task"]
+        final = _wait(client, task["task_id"])
+        assert final["status"] == "succeeded"
+        assert final["result"]["status"] == "empty"
+        assert called["fetch"] == 0
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_cancel_during_stage_exception_stays_canceled():
+    tmp = ROOT / "data" / "_test_w3_cancel_exception"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _client(tmp)
+        app.state.tasks.stub = False
+
+        def failing(task_id, task):
+            time.sleep(0.3)
+            raise RuntimeError("stage failed after cancel")
+
+        app.state.tasks.pipeline = failing
+        task = client.post("/api/runs", json={"mode": "keyword", "keyword": "cancel-error"}).json()["task"]
+        deadline = time.time() + 4
+        while time.time() < deadline and client.get(f"/api/tasks/{task['task_id']}").json()["status"] != "running":
+            time.sleep(0.02)
+        assert client.post(f"/api/tasks/{task['task_id']}/cancel").json()["status"] == "canceling"
+        final = _wait(client, task["task_id"], timeout=5)
+        assert final["status"] == "canceled"
+        assert "stage failed" not in (final.get("error") or "")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_m4_frozen_run_rejects_empty_discover_params():
+    tmp = ROOT / "data" / "_test_w3_m4_guard"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app = create_app(runs_dir=ROOT / "data" / "runs", state_dir=tmp / "state",
+                         gui_dir=tmp / "gui", token="w3", test_mode=True)
+        client = TestClient(app)
+        client.get("/api/session?token=w3")
+        run_id = archive_field("m4")
+        path = ROOT / "data" / "runs" / run_id / "videos.json"
+        before = hashlib.sha256(path.read_bytes()).hexdigest()
+        response = client.post("/api/tasks", json={"run_id": run_id, "type": "discover", "params": {}})
+        assert response.status_code == 409
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == before
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_two_process_heartbeat_and_real_exit():
+    tmp = ROOT / "data" / "_test_w3_process_heartbeat"
+    shutil.rmtree(tmp, ignore_errors=True)
+    process = None
+    try:
+        ready = tmp / "ready"
+        task_file = tmp / "task"
+        tmp.mkdir(parents=True)
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(ROOT)
+        process = subprocess.Popen([
+            sys.executable, str(ROOT / "tests" / "_w3_task_worker.py"),
+            "--state", str(tmp / "state"), "--runs", str(tmp / "runs"),
+            "--ready", str(ready), "--task", str(task_file),
+        ], env=env)
+        deadline = time.time() + 10
+        while (not ready.exists() or not task_file.exists()) and time.time() < deadline:
+            time.sleep(0.05)
+        assert ready.exists() and task_file.exists()
+        task_id = task_file.read_text(encoding="utf-8")
+        first = TaskStore(tmp / "state" / "tasks.sqlite")
+        deadline = time.time() + 5
+        while time.time() < deadline and first.get(task_id)["status"] == "queued":
+            time.sleep(0.05)
+        assert first.get(task_id)["status"] == "running"
+        # 第二个进程初始化不应中断仍有心跳的任务
+        second = TaskStore(tmp / "state" / "tasks.sqlite")
+        assert second.get(task_id)["status"] == "running"
+        process.kill()
+        process.wait(timeout=5)
+        with second._connect() as conn:
+            conn.execute("UPDATE tasks SET heartbeat_epoch=0 WHERE task_id=?", (task_id,))
+            conn.commit()
+        third = TaskStore(tmp / "state" / "tasks.sqlite")
+        assert third.get(task_id)["status"] == "interrupted"
+    finally:
+        if process and process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_resume_failed_canceled_interrupted_keeps_frozen_videos(monkeypatch):
+    import bili_radar.web.tasks as task_module
+
+    tmp = ROOT / "data" / "_test_w3_resume_states"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _client(tmp)
+        run = _frozen_run(tmp)
+        before = hashlib.sha256((run.path / "videos.json").read_bytes()).hexdigest()
+
+        class FakeClient:
+            stats = {"requests": 1}
+
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def close(self):
+                pass
+
+        def no_discover(*args, **kwargs):
+            raise AssertionError("frozen discovery was called")
+
+        monkeypatch.setattr(task_module, "BiliClient", FakeClient)
+        monkeypatch.setattr(task_module, "discover_ranking", no_discover)
+        monkeypatch.setattr(task_module, "discover", no_discover)
+        monkeypatch.setattr(task_module, "fetch_run", lambda *args, **kwargs: {"count": 1, "material_count": 1})
+        monkeypatch.setattr(task_module, "transcribe_run", lambda *args, **kwargs: {"count": 1, "usable": 1, "results": []})
+        store = app.state.task_store
+        for status in ("failed", "canceled", "interrupted"):
+            old = store.create(run.path.name, "pipeline",
+                               {"mode": "ranking", "source": "ranking", "rid": 0, "limit": 10},
+                               f"key-{status}")
+            store.update(old["task_id"], status=status)
+            resumed = client.post(f"/api/tasks/{old['task_id']}/resume")
+            assert resumed.status_code == 200
+            final = _wait(client, resumed.json()["task"]["task_id"])
+            assert final["status"] == "succeeded"
+            assert hashlib.sha256((run.path / "videos.json").read_bytes()).hexdigest() == before
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_concurrent_different_keys_only_one_run():
+    tmp = ROOT / "data" / "_test_w3_different_keys"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _client(tmp)
+        app.state.tasks.stub = False
+        app.state.tasks.pipeline = lambda task_id, task: time.sleep(0.6)
+        results = []
+        lock = threading.Lock()
+
+        def create(key, word):
+            c = TestClient(app)
+            c.get("/api/session?token=w3")
+            response = c.post("/api/runs", json={"mode": "keyword", "keyword": word},
+                              headers={"Idempotency-Key": key})
+            with lock:
+                results.append(response.status_code)
+
+        threads = [threading.Thread(target=create, args=("a", "one")),
+                   threading.Thread(target=create, args=("b", "two"))]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+        assert sorted(results) == [200, 409]
+        assert len(list((tmp / "runs").glob("*"))) == 1
+        assert len(client.get("/api/tasks").json()["tasks"]) == 1
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_existing_run_duplicate_idempotency_while_running():
+    tmp = ROOT / "data" / "_test_w3_existing_running"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _client(tmp)
+        app.state.tasks.stub = False
+        app.state.tasks.pipeline = lambda task_id, task: time.sleep(0.6)
+        run = Run.create(tmp / "runs", "已有运行", {"mode": "keyword", "keyword": "existing"})
+        run.write_json("manifest.json", {"run_id": run.path.name, "mode": "keyword",
+                                         "query": {"mode": "keyword", "source": "keyword",
+                                                   "keyword": "existing", "limit": 10}})
+        run.write_json("videos.json", {"run_id": run.path.name,
+                                      "query": {"mode": "keyword", "source": "keyword",
+                                                "keyword": "existing", "limit": 10},
+                                      "coverage": {"value": "queued"}, "videos": []})
+        first = client.post("/api/tasks", json={"run_id": run.path.name, "type": "fetch", "params": {}},
+                            headers={"Idempotency-Key": "same-running"})
+        assert first.status_code == 200
+        task_id = first.json()["task"]["task_id"]
+        second = client.post("/api/tasks", json={"run_id": run.path.name, "type": "fetch", "params": {}},
+                             headers={"Idempotency-Key": "same-running"})
+        assert second.status_code == 200
+        assert second.json()["task"]["task_id"] == task_id
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

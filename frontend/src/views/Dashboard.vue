@@ -14,7 +14,7 @@ const tasks = ref<TaskSummary[]>([])
 let source: EventSource | null = null
 let idempotencyKey = ''
 const form = reactive({ mode: 'keyword' as 'keyword' | 'ranking', keyword: '', days: 30, limit: 10, rid: 0 })
-const active = computed(() => task.value && ['queued', 'running'].includes(task.value.status))
+const active = computed(() => task.value && ['queued', 'running', 'canceling'].includes(task.value.status))
 
 async function load() {
   loading.value = true
@@ -45,7 +45,7 @@ async function watchTask(taskId: string) {
     return
   }
   localStorage.setItem('bili-radar-last-task', taskId)
-  if (!['queued', 'running'].includes(task.value!.status)) return
+  if (!['queued', 'running', 'canceling'].includes(task.value!.status)) return
   source = new EventSource(`/api/tasks/${taskId}/events`)
   const apply = (payload: any) => {
     if (!task.value) return
@@ -89,11 +89,15 @@ async function createTask() {
 }
 
 async function cancelTask() {
-  if (!task.value) return
+  if (!task.value || task.value.status === 'canceling') return
+  if (!confirm('取消任务？当前阶段结束后停止，已产生的部分产物会保留。')) return
   try {
-    task.value = await api<TaskSummary>(`/api/tasks/${task.value.task_id}/cancel`, { method: 'POST' })
-    closeSource()
-    await load()
+    const updated = await api<TaskSummary>(`/api/tasks/${task.value.task_id}/cancel`, { method: 'POST' })
+    await watchTask(updated.task_id)
+    if (updated.status !== 'canceling') {
+      closeSource()
+      await load()
+    }
   } catch (e) {
     formError.value = e instanceof Error ? e.message : String(e)
   }
@@ -111,7 +115,8 @@ async function resumeTask() {
 
 const phaseLabel: Record<string, string> = {
   queued: '排队', discover: '发现', fetch: '采集', transcribe: '转写',
-  done: '完成', blocked: '预算/拦截', failed: '失败', canceled: '已取消', interrupted: '已中断',
+  done: '完成', blocked: '预算/拦截', failed: '失败', canceling: '取消中',
+  canceled: '已取消', interrupted: '已中断',
 }
 
 function modeLabel(run: RunSummary) {
@@ -172,9 +177,12 @@ onUnmounted(closeSource)
       <p class="mono small">{{ task.task_id }} · {{ task.run_id }}</p>
       <div class="progress-track"><div class="progress-bar" :style="{ width: `${Math.round((task.progress || 0) * 100)}%` }"></div></div>
       <p class="muted">{{ phaseLabel[task.phase] || task.phase }} · {{ Math.round((task.progress || 0) * 100) }}%
+        <span v-if="task.status === 'canceling'"> · 正在等待当前阶段结束…</span>
         <span v-if="task.error"> · {{ task.error }}</span></p>
       <div class="row-actions">
-        <button v-if="active" class="btn ghost" @click="cancelTask">取消</button>
+        <button v-if="active" class="btn ghost" :disabled="task.status === 'canceling'" @click="cancelTask">
+          {{ task.status === 'canceling' ? '取消中…' : '取消' }}
+        </button>
         <button v-if="['failed', 'canceled', 'interrupted'].includes(task.status)" class="btn" @click="resumeTask">恢复</button>
         <RouterLink v-if="task.status === 'succeeded'" class="btn" :to="`/runs/${task.run_id}`">打开运行</RouterLink>
       </div>

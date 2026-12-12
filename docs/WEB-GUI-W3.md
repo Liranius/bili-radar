@@ -1,6 +1,6 @@
 # W3：任务创建与后台执行
 
-> 状态：**实现完成，待 W3 复审**。W3 开始允许在 `data/runs` 创建新运行；复核 overlay 仍只写 `data/gui/<run_id>/`。
+> 状态：**实现完成，待 W3 复审**。W3 开始允许在 `data/runs` 创建新运行；复核 overlay 仍只写 `data/gui/<run_id>/`。当前已按复审意见完成冻结榜单、取消中、跨进程租约、预算、产物契约整改。
 
 ## 1. 范围
 
@@ -37,9 +37,11 @@ W4 的 Agent 交接、报告生成与选题不在本阶段。
 }
 ```
 
-- 状态转换：`queued → running → succeeded|failed|canceled|interrupted`；
+- 状态转换：`queued → running → succeeded|failed`；取消为 `running → canceling → canceled`；
+- `canceling` 仍占用执行名额，worker 确认阶段结束后才进入 `canceled`；
 - 启动时将所有残留 `running` 标为 `interrupted`；
 - 同一运行仅允许一个活跃任务；同一时间只允许一个重型任务；
+- 任务库记录 worker 所有权与心跳；初始化只将心跳过期的 `running/canceling` 标为 `interrupted`，避免第二个 Web 进程误伤存活任务；
 - 重复 `Idempotency-Key` 返回同一任务。
 
 ## 3. API
@@ -66,9 +68,12 @@ W4 的 Agent 交接、报告生成与选题不在本阶段。
 - 关键词：`discover()`；
 - 排行榜：`discover_ranking()`；
 - `fetch_run()`、`transcribe_run()` 复用现有 CLI 实现；
-- 取消：置为 `canceled`，worker 在阶段边界停止；已产生产物保留；
-- 恢复：复制原任务参数创建新任务；已有 `videos.json`、`enrich/`、`transcripts/` 由现有阶段逻辑跳过/续跑；
-- 预算耗尽/平台拦截：任务 `failed`，`phase=blocked`，记录原因；不删除部分产物；
+- 取消：先置为 `canceling`，worker 在阶段边界停止后置为 `canceled`；已产生产物保留；
+- 取消期间出现阶段异常仍归为 `canceled`，不会覆盖为 `failed`；
+- 恢复：复制原任务参数创建新任务；已有有效 `videos.json`（非 `queued` 占位）视为冻结榜单，跳过发现；已有 `enrich/`、`transcripts/` 由现有阶段逻辑跳过/续跑；
+- 已有冻结榜单禁止通过 `/api/tasks` 的 `discover/pipeline` 隐式覆盖；需要重新发现必须新建运行；
+- 预算耗尽/平台拦截：创建/恢复前检查共享预算并前置拒绝；运行中停止任务 `failed`，`phase=blocked`，保留部分发现结果与停止原因；
+- 合法空排行榜：`coverage.value=empty` 视为成功空样本，跳过 fetch/transcribe；
 - 任务成功后才在 UI 显示“打开运行”。
 
 ## 5. 前端
@@ -92,7 +97,22 @@ W4 的 Agent 交接、报告生成与选题不在本阶段。
   - `test_real_pipeline_calls_discover_fetch_transcribe`
   - `test_invalid_task_parameters`
   - `test_create_task_for_existing_run_and_idempotency`
-- 当前全套 pytest：**295 passed, 1 skipped**（W1 25、W2 25、W3 9，另有基础回归）
+- 当前全套 pytest：**308 passed, 1 skipped**（W1 25、W2 25、W3 22，另有基础回归）
+- `tests/test_web_w3_review.py`：
+  - `test_resume_frozen_does_not_rediscover`
+  - `test_resume_failed_canceled_interrupted_keeps_frozen_videos`
+  - `test_m4_frozen_run_rejects_empty_discover_params`
+  - `test_budget_precheck_and_partial_discovery`
+  - `test_gui_artifacts_match_cli_contract`
+  - `test_idempotent_concurrent_creation_has_no_orphan_run`
+  - `test_concurrent_different_keys_only_one_run`
+  - `test_cancel_running_is_canceling_then_terminal`
+  - `test_cancel_during_stage_exception_stays_canceled`
+  - `test_store_heartbeat_prevents_other_process_interrupt`
+  - `test_two_process_heartbeat_and_real_exit`
+  - `test_empty_ranking_completes_without_fetch`
+  - `test_existing_run_duplicate_idempotency_while_running`
+- `frontend/e2e/w3-resume.mjs`：创建→取消→恢复→新任务成功→刷新→localStorage 更新；
 - `frontend/e2e/w3-smoke.mjs`：
   - 关键词任务创建、成功、刷新恢复；
   - 排行榜任务创建；
@@ -100,7 +120,8 @@ W4 的 Agent 交接、报告生成与选题不在本阶段。
 
 ## 7. 已知边界
 
-- 首版 worker 为 Web 进程内单线程执行器；进程退出后运行中任务标为 `interrupted`，由用户恢复；
+- worker 仍为 Web 进程内单线程执行器；通过 SQLite `worker_id + heartbeat_epoch` 租约与跨进程协调锁满足单重型任务约束；进程退出后仅在心跳过期后标 `interrupted`；
 - 取消只在阶段边界检查；转写阶段的细粒度中断留待后续优化；
 - 真实网络/ASR 不在离线回归中执行；测试使用 stub 及 monkeypatch 流水线；
+- 阶段产物落盘与 CLI 契约对齐：排行榜独立 `discovery/ranking-*.json`、manifest stages/executions、请求统计与任务 result；
 - 运行产物格式与 CLI 完全一致，`bili-radar metrics/fetch/transcribe` 仍可继续操作新建运行。

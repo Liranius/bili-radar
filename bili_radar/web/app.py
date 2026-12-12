@@ -220,7 +220,7 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
 
     @app.post("/api/tasks/{task_id}/resume")
     def resume_task(task_id: str, request: Request) -> dict:
-        return tasks.resume(task_id, request.headers.get("idempotency-key") or None)
+        return {"task": tasks.resume(task_id, request.headers.get("idempotency-key") or None)}
 
     @app.get("/api/tasks/{task_id}/events")
     def task_events(task_id: str, request: Request):

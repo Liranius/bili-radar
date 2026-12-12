@@ -349,9 +349,9 @@ queued → canceled（执行前取消）
 
 ### 8.3 Worker 与恢复
 
-- `bili-radar web` 启动 FastAPI + 单 worker 子进程；
-- task 记录写 SQLite；worker 每 2 秒心跳；
-- 启动时把所有 `running` 任务标 `interrupted`，不自动重跑；
+- 首版 `bili-radar web` 采用 FastAPI 进程内单 worker（已复审确认边界）；
+- task 记录写 SQLite，记录 `worker_id` 与 `heartbeat_epoch`；每 2 秒心跳；
+- 启动时只把心跳超过 8 秒的 `running/canceling` 标 `interrupted`，不误伤其他存活 Web 进程；跨进程创建/恢复通过任务库协调锁串行化；
 - 用户点击“恢复”时按阶段产物续跑：
   - 发现：已有 `videos.json` 则跳过；
   - 采集：已有 `enrich/` 且完整则跳过，`--force` 才重采；
@@ -619,11 +619,14 @@ W2 验收必须用 M4 冻结运行 + 归档 review 导入，复现：
 ### W3：任务创建与后台执行（实现完成，待复审）
 
 - 新建研究、discover/fetch/transcribe 任务、SSE、取消/恢复、预算/风控；
+- 冻结榜单跳过恢复发现；空参数不覆盖正式榜单；合法空榜跳过采集；
 - 验收：GUI 新建关键词/排行榜运行；刷新不中断；重复点击幂等；预算耗尽/拦截失败状态；CLI 可继续操作。
 - 实现：`bili_radar/web/tasks.py`、`POST /api/runs`、`/api/tasks/*`、`/api/state/limits`；
 - 任务持久化：`state/tasks.sqlite`；状态 `queued/running/succeeded/failed/canceled/interrupted`；
 - 流水线复用 `discover`/`discover_ranking`、`fetch_run`、`transcribe_run`；
-- 前端 Dashboard 新建任务、SSE 进度、取消/恢复、刷新恢复。
+- 前端 Dashboard 新建任务、SSE 进度、取消/恢复、刷新恢复；
+- 任务取消经历 `canceling`，阶段边界确认后才 `canceled`；
+- 排行榜独立快照、manifest stages/executions、任务 result 与 CLI 契约对齐。
 
 ### W4：Agent 交接/报告/选题
 

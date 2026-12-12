@@ -72,11 +72,11 @@ def test_cancel_and_resume_task():
         task_id = response.json()["task"]["task_id"]
         canceled = client.post(f"/api/tasks/{task_id}/cancel")
         assert canceled.status_code == 200
-        assert canceled.json()["status"] == "canceled"
+        assert canceled.json()["status"] in {"canceled", "canceling"}
         assert _wait(client, task_id)["status"] == "canceled"
         resumed = client.post(f"/api/tasks/{task_id}/resume")
         assert resumed.status_code == 200
-        new_id = resumed.json()["task_id"]
+        new_id = resumed.json()["task"]["task_id"]
         assert new_id != task_id
         assert _wait(client, new_id)["status"] == "succeeded"
         r = client.get(f"/api/runs/{response.json()['run_id']}"); assert r.status_code == 200, (r.status_code, r.text); assert r.json()["mode"] == "ranking"
@@ -157,6 +157,9 @@ def test_running_task_interrupted_on_app_start():
         # 模拟进程退出时任务仍为 running
         store = app.state.task_store
         store.update(task["task_id"], status="running")
+        with store._connect() as conn:
+            conn.execute("UPDATE tasks SET heartbeat_epoch=0 WHERE task_id=?", (task["task_id"],))
+            conn.commit()
         from bili_radar.web.tasks import TaskManager, TaskStore
         task_store = TaskStore(tmp / "state" / "tasks.sqlite")
         TaskManager(task_store, tmp / "runs", tmp / "state", stub=True)

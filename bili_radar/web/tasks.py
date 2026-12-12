@@ -387,6 +387,10 @@ class TaskManager:
             return inherited
         if params.get("mode") and str(params["mode"]) != mode:
             raise TaskError("任务参数与运行模式不一致")
+        if task_type in {"pipeline", "discover"}:
+            for key in ("keyword", "rid"):
+                if key in params and key in inherited and str(params[key]) != str(inherited[key]):
+                    raise TaskError("任务查询条件与运行不一致")
         params = {**params, "mode": mode, "source": mode}
         if mode == "ranking":
             for key in ("rid", "limit"):

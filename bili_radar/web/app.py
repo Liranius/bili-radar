@@ -305,8 +305,15 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
         try:
             unit, raw = range_header.split("=", 1)
             start_s, end_s = raw.split("-", 1)
-            start = int(start_s or 0)
-            end = min(int(end_s) if end_s else size - 1, size - 1)
+            if not start_s:
+                suffix = int(end_s)
+                if suffix <= 0:
+                    raise ValueError
+                start = max(0, size - suffix)
+                end = size - 1
+            else:
+                start = int(start_s)
+                end = min(int(end_s) if end_s else size - 1, size - 1)
         except (ValueError, AttributeError):
             raise HTTPException(status_code=416, detail="Range 格式错误") from None
         if start < 0 or start > end or start >= size:

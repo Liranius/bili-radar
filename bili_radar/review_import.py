@@ -46,6 +46,17 @@ def import_m4(run: Run, store: ReviewStore,
     review_by_bvid = {str(item.get("bvid")): item for item in review.get("records") or []}
     video_by_bvid = {str(item.get("bvid")): item for item in
                      (run.read_json("videos.json", {}) or {}).get("videos") or []}
+    # 先校验原始质量结论与派生汇总不冲突，再写入任何 revision。
+    for record in a8l.get("records") or []:
+        if record.get("classification") not in {"L", "M"}:
+            continue
+        review_record = review_by_bvid.get(str(record.get("bvid") or ""), {})
+        explicit = review_record.get("quality_review") or record.get("quality_review")
+        if explicit is not None and str(explicit) not in {"pass", "fail", "pending"}:
+            raise ValueError(f"未知质量结论：{explicit}")
+        if explicit and record.get("in_A8_L_numerator") and str(explicit) != "pass":
+            raise ValueError(f"原始质量结论 {explicit} 与派生汇总不一致")
+
     imported = {"language": 0, "quality": 0, "skipped": 0}
     for record in a8l.get("records") or []:
         bvid = str(record.get("bvid") or "")
@@ -77,6 +88,27 @@ def import_m4(run: Run, store: ReviewStore,
             if store.latest(run.path.name, "transcript", bvid):
                 imported["skipped"] += 1
                 continue
+            explicit_quality = review_record.get("quality_review") or record.get("quality_review")
+            if explicit_quality:
+                quality_status = str(explicit_quality)
+            elif "frozen_run_and_quality_rules" in str(record.get("quality_review_source") or ""):
+                quality_status = "pass"
+            else:
+                quality_status = "pending"
+            clips = []
+            for item in review_record.get("clip_reviews") or []:
+                try:
+                    clips.append({
+                        "id": str(item.get("id") or ""),
+                        "page": int(item.get("page") or 1),
+                        "start_s": float(item.get("start_s")),
+                        "end_s": float(item.get("end_s")),
+                        "result": str(item.get("result") or ""),
+                        "note": str(item.get("note") or ""),
+                        "segment_numbers": list(item.get("segment_numbers") or []),
+                    })
+                except (TypeError, ValueError):
+                    raise ValueError("归档抽听片段格式错误") from None
             corrections = []
             for item in a8l.get("corrections") or []:
                 if str(item.get("bvid") or "") != bvid and int(item.get("rank") or 0) != int(record.get("rank") or 0):
@@ -91,7 +123,6 @@ def import_m4(run: Run, store: ReviewStore,
                     "corrected": corrected,
                     "basis": note,
                 })
-            quality_status = "pass" if record.get("in_A8_L_numerator") or int(record.get("rank") or 0) == 4 else "pending"
             quality_fingerprints = {}
             if review_record.get("transcript_sha256") or record.get("transcript_sha256"):
                 quality_fingerprints["transcript_sha256"] = str(
@@ -99,9 +130,9 @@ def import_m4(run: Run, store: ReviewStore,
             store.append(run.path.name, run.path, "transcript", bvid, {
                 "classification": record.get("classification"),
                 "status": quality_status,
-                "clips": [],
+                "clips": clips,
                 "corrections": corrections,
-                "basis": str(record.get("quality_review_source") or "M4 归档"),
+                "basis": review_record.get("note") or str(record.get("quality_review_source") or "M4 归档"),
                 "reviewer": str(review.get("reviewer") or "M4-archive"),
             }, fingerprints=quality_fingerprints or None)
             imported["quality"] += 1

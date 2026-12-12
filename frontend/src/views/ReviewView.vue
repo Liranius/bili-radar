@@ -11,6 +11,8 @@ const run = ref<RunSummary | null>(null)
 const reviewData = ref<any>(null)
 const a8l = ref<any>(null)
 const detail = ref<any>(null)
+const loadedRunId = ref('')
+const loadedBvid = ref('')
 const loading = ref(true)
 const detailLoading = ref(false)
 const error = ref('')
@@ -21,8 +23,8 @@ const audio = ref<HTMLAudioElement | null>(null)
 const currentTime = ref(0)
 const activeTab = ref<'language' | 'quality'>('language')
 const form = ref({
-  classification: 'U', basis: '', page: 1, windows: [] as any[], spanStart: 0, spanEnd: 0,
-  status: 'pending', corrections: [] as any[],
+  classification: 'U', languageBasis: '', page: 1, windows: [] as any[], spanStart: 0, spanEnd: 0,
+  status: 'pending', qualityBasis: '', corrections: [] as any[], clips: [] as any[],
 })
 let seq = 0
 
@@ -32,7 +34,9 @@ const language = computed(() => currentRow.value?.language || null)
 const quality = computed(() => currentRow.value?.quality || null)
 const segments = computed(() => detail.value?.transcript?.segments || [])
 const audioPages = computed(() => detail.value?.audio?.pages || [])
-const audioUrl = computed(() => audioPages.value[0]?.url || '')
+const audioPage = ref(1)
+const pendingSeek = ref<number | null>(null)
+const audioUrl = computed(() => audioPages.value.find((item: any) => Number(item.page) === audioPage.value)?.url || '')
 const classificationLabel: Record<string, string> = { L: '语言为主', M: '语言+非语言', N: '非语言', U: '待确认' }
 const statusLabel: Record<string, string> = {
   unreviewed: '未开始', in_progress: '分类中', pass: '达标', fail: '未达标',
@@ -63,33 +67,50 @@ async function loadRun() {
   }
 }
 
+let detailSeq = 0
 async function loadDetail() {
-  if (!selectedBvid.value) return
+  if (!selectedBvid.value) {
+    detail.value = null
+    return
+  }
+  const seq = ++detailSeq
+  const targetRun = runId.value
+  const targetBvid = selectedBvid.value
   detailLoading.value = true
   saveError.value = ''
   message.value = ''
   detail.value = null
+  loadedRunId.value = ''
+  loadedBvid.value = ''
   try {
-    detail.value = await api<any>(`/api/runs/${runId.value}/videos/${selectedBvid.value}`)
-    const row = currentRow.value
+    const data = await api<any>(`/api/runs/${targetRun}/videos/${targetBvid}`)
+    if (seq !== detailSeq || targetRun !== runId.value || targetBvid !== selectedBvid.value) return
+    if (String(data?.video?.bvid || '') !== targetBvid) return
+    detail.value = data
+    loadedRunId.value = targetRun
+    loadedBvid.value = targetBvid
+    audioPage.value = Number(data.audio?.pages?.[0]?.page || 1)
+    currentTime.value = 0
+    const row = rows.value.find((item: any) => item.bvid === targetBvid)
     const lang = row?.language
     const qual = row?.quality
-    const duration = Number(detail.value?.video?.duration_s || 0)
-    activeTab.value = lang?.classification === 'L' || lang?.classification === 'M' ? 'language' : 'language'
+    const duration = Number(data?.video?.duration_s || 0)
     form.value = {
       classification: lang?.classification || 'U',
-      basis: lang?.basis || '',
+      languageBasis: lang?.basis || '',
       page: Number(lang?.page || 1),
       windows: lang?.windows?.length ? JSON.parse(JSON.stringify(lang.windows)) : defaultWindows(duration),
       spanStart: Number(lang?.language_span?.[0] ?? 0),
       spanEnd: Number(lang?.language_span?.[1] ?? Math.round(duration)),
       status: qual?.status || 'pending',
+      qualityBasis: qual?.basis || '',
       corrections: qual?.corrections?.length ? JSON.parse(JSON.stringify(qual.corrections)) : [],
+      clips: qual?.clips?.length ? JSON.parse(JSON.stringify(qual.clips)) : [],
     }
   } catch (e) {
-    saveError.value = e instanceof Error ? e.message : String(e)
+    if (seq === detailSeq) saveError.value = e instanceof Error ? e.message : String(e)
   } finally {
-    detailLoading.value = false
+    if (seq === detailSeq) detailLoading.value = false
   }
 }
 
@@ -107,22 +128,32 @@ async function reloadAll() {
   await loadDetail()
 }
 
+function canSave(): boolean {
+  if (saving.value || detailLoading.value || !detail.value) return false
+  if (loadedBvid.value !== selectedBvid.value) return false
+  if (loadedRunId.value !== runId.value) return false
+  if (String(detail.value?.video?.bvid || '') !== loadedBvid.value) return false
+  return true
+}
+
 async function saveLanguage() {
-  if (!selectedBvid.value) return
+  if (!canSave()) return
+  const targetBvid = selectedBvid.value
+  const targetRun = runId.value
   saving.value = true
   saveError.value = ''
   message.value = ''
   try {
-    const revision = Number(currentRow.value?.language?.revision || 0)
+    const revision = Number(rows.value.find((item: any) => item.bvid === targetBvid)?.language?.revision || 0)
     const payload: any = {
       classification: form.value.classification,
-      basis: form.value.basis,
+      basis: form.value.languageBasis,
       page: form.value.page,
       windows: form.value.windows,
       language_span: ['L', 'M'].includes(form.value.classification)
         ? [Number(form.value.spanStart), Number(form.value.spanEnd)] : null,
     }
-    await api<any>(`/api/runs/${runId.value}/reviews/language/${selectedBvid.value}`, {
+    await api<any>(`/api/runs/${targetRun}/reviews/language/${targetBvid}`, {
       method: 'PUT',
       headers: { 'If-Match': String(revision) },
       body: JSON.stringify(payload),
@@ -137,19 +168,23 @@ async function saveLanguage() {
 }
 
 async function saveQuality() {
-  if (!selectedBvid.value) return
+  if (!canSave()) return
+  const targetBvid = selectedBvid.value
+  const targetRun = runId.value
   saving.value = true
   saveError.value = ''
   message.value = ''
   try {
-    const revision = Number(currentRow.value?.quality?.revision || 0)
+    const revision = Number(rows.value.find((item: any) => item.bvid === targetBvid)?.quality?.revision || 0)
     const payload = {
       classification: form.value.classification,
       status: form.value.status,
       page: form.value.page,
+      basis: form.value.qualityBasis,
+      clips: form.value.clips,
       corrections: form.value.corrections.filter((item: any) => item.corrected || item.asr),
     }
-    await api<any>(`/api/runs/${runId.value}/reviews/transcript/${selectedBvid.value}`, {
+    await api<any>(`/api/runs/${targetRun}/reviews/transcript/${targetBvid}`, {
       method: 'PUT',
       headers: { 'If-Match': String(revision) },
       body: JSON.stringify(payload),
@@ -178,10 +213,21 @@ async function importM4() {
   }
 }
 
-function seek(start: number) {
-  if (!audio.value) return
-  audio.value.currentTime = Math.max(0, start)
+function applyPending() {
+  if (!audio.value || pendingSeek.value === null) return
+  audio.value.currentTime = Math.max(0, pendingSeek.value)
   audio.value.play().catch(() => undefined)
+  pendingSeek.value = null
+}
+
+function seek(page: number, start: number) {
+  const target = Math.max(1, Number(page) || 1)
+  if (!audioPages.value.some((item: any) => Number(item.page) === target)) return
+  audioPage.value = target
+  pendingSeek.value = Math.max(0, Number(start) || 0)
+  nextTick(() => {
+    if (audio.value && audio.value.readyState >= 1) applyPending()
+  })
 }
 
 function onTime() {
@@ -189,7 +235,7 @@ function onTime() {
 }
 
 function isActive(segment: any) {
-  return currentTime.value >= Number(segment.start) && currentTime.value < Number(segment.end)
+  return Number(segment.page || 1) === audioPage.value && currentTime.value >= Number(segment.start) && currentTime.value < Number(segment.end)
 }
 
 function choose(name: string) {
@@ -269,9 +315,12 @@ watch(() => [route.params.runId, route.params.bvid], async () => {
           <div class="review-media">
             <div class="cover-wide"><img v-if="detail.video.cover_url" :src="detail.video.cover_url" alt="" /><div v-else class="cover placeholder">无封面</div></div>
             <div class="audio-box">
-              <audio v-if="audioUrl" ref="audio" :src="audioUrl" controls @timeupdate="onTime"></audio>
+              <audio v-if="audioUrl" ref="audio" :src="audioUrl" controls @timeupdate="onTime" @loadedmetadata="applyPending"></audio>
               <div v-else class="muted small">无本地音频，仍可用文稿复核。</div>
-              <small v-if="audioPages.length">P{{ audioPages[0].page }} 本地音频 · {{ Math.floor(currentTime) }}s</small>
+              <div v-if="audioPages.length > 1" class="page-switch">
+                <button v-for="item in audioPages" :key="item.page" class="choice" :class="{ selected: Number(item.page) === audioPage }" @click="seek(Number(item.page), 0)">P{{ item.page }}</button>
+              </div>
+              <small v-if="audioPages.length">P{{ audioPage }} 本地音频 · {{ Math.floor(currentTime) }}s</small>
             </div>
           </div>
 
@@ -296,10 +345,10 @@ watch(() => [route.params.runId, route.params.bvid], async () => {
                 <input v-model.number="window.end_s" type="number" step="0.1" /><span>秒</span>
               </div>
             </div>
-            <div class="field"><label>判断依据</label><textarea v-model="form.basis" rows="3" placeholder="记录听辨到的事实：语言类型、具体区间、不确定点"></textarea></div>
+            <div class="field"><label>判断依据</label><textarea v-model="form.languageBasis" rows="3" placeholder="记录听辨到的事实：语言类型、具体区间、不确定点"></textarea></div>
             <div v-if="saveError" class="notice error">{{ saveError }}</div>
             <div v-if="message" class="notice success">{{ message }}</div>
-            <button class="btn" :disabled="saving" @click="saveLanguage">保存语言分类</button>
+            <button class="btn" :disabled="!canSave() || saving" @click="saveLanguage">保存语言分类</button>
           </div>
 
           <div v-else class="review-section">
@@ -307,10 +356,21 @@ watch(() => [route.params.runId, route.params.bvid], async () => {
             <div class="quality-status">
               <button v-for="value in ['pass', 'fail', 'pending']" :key="value" class="choice" :class="{ selected: form.status === value }" @click="form.status = value">{{ value }}</button>
             </div>
+            <div v-if="form.clips.length" class="field"><label>原始抽听片段</label>
+              <div class="clip-list">
+                <button v-for="(clip, i) in form.clips" :key="i" class="clip-row" @click="seek(Number(clip.page || 1), Number(clip.start_s))">
+                  <strong>{{ clip.id || 'clip' }}</strong>
+                  <span>P{{ clip.page || 1 }} · {{ clip.start_s }}–{{ clip.end_s }}s</span>
+                  <span class="pill" :class="clip.result === 'missing' ? 'bad' : 'good'">{{ clip.result }}</span>
+                  <small v-if="clip.note">{{ clip.note }}</small>
+                </button>
+              </div>
+            </div>
+            <div class="field"><label>质量判断依据</label><textarea v-model="form.qualityBasis" rows="2"></textarea></div>
             <div class="field"><label>文稿时间戳（点击定位音频）</label>
               <div class="transcript-picker">
-                <button v-for="(seg, i) in segments.slice(0, 120)" :key="i" class="transcript-pick" :class="{ active: isActive(seg) }" @click="seek(Number(seg.start))">
-                  <span>{{ seg.start }}–{{ seg.end }}s</span><span>{{ seg.text }}</span>
+                <button v-for="(seg, i) in segments" :key="i" class="transcript-pick" :class="{ active: isActive(seg) }" @click="seek(Number(seg.page || 1), Number(seg.start))">
+                  <span>P{{ seg.page || 1 }} · {{ seg.start }}–{{ seg.end }}s</span><span>{{ seg.text }}</span>
                 </button>
               </div>
             </div>
@@ -320,6 +380,7 @@ watch(() => [route.params.runId, route.params.bvid], async () => {
                 <input v-model.number="item.end_s" type="number" placeholder="end" />
                 <input v-model="item.asr" placeholder="ASR 原文" />
                 <input v-model="item.corrected" placeholder="校订文本" />
+                <button class="btn ghost sm" @click="seek(Number(item.page || form.page), Number(item.start_s))">定位</button>
                 <button class="btn ghost sm" @click="form.corrections.splice(i, 1)">删除</button>
               </div>
               <button class="btn ghost sm" @click="form.corrections.push({ start_s: 0, end_s: 0, asr: '', corrected: '', basis: '' })">＋ 校订</button>
@@ -327,7 +388,7 @@ watch(() => [route.params.runId, route.params.bvid], async () => {
             <div v-if="quality?.corrections?.length" class="muted small">已保存 {{ quality.corrections.length }} 条校订；当前 revision {{ quality.revision }}。</div>
             <div v-if="saveError" class="notice error">{{ saveError }}</div>
             <div v-if="message" class="notice success">{{ message }}</div>
-            <button class="btn" :disabled="saving" @click="saveQuality">保存质量复核</button>
+            <button class="btn" :disabled="!canSave() || saving" @click="saveQuality">保存质量复核</button>
           </div>
         </section>
       </div>

@@ -157,7 +157,7 @@ class ReviewStore:
             current_fingerprints = self._fingerprints(run_path, bvid, page)
             record["fingerprints"] = ({**current_fingerprints, **(fingerprints or {})}
                                       if fingerprints is not None else current_fingerprints)
-            self._validate(kind, record)
+            self._validate(kind, record, run_path, bvid)
             revisions.append(record)
             document.update({"run_id": run_id, "bvid": bvid, "kind": kind,
                              "revisions": revisions})
@@ -171,7 +171,49 @@ class ReviewStore:
                                  "revision": record["revision"]})
             return record
 
-    def _validate(self, kind: str, record: dict) -> None:
+    def _page_info(self, run_path: Path, bvid: str, page: int) -> tuple[dict, dict[int, float], float]:
+        transcript = json.loads((run_path / "transcripts" / f"{bvid}.json").read_text(encoding="utf-8")) \
+            if (run_path / "transcripts" / f"{bvid}.json").is_file() else {}
+        pages = {}
+        for item in transcript.get("pages") or []:
+            try:
+                pages[int(item.get("page") or 1)] = float(item.get("duration_s") or 0)
+            except (TypeError, ValueError):
+                continue
+        videos = json.loads((run_path / "videos.json").read_text(encoding="utf-8")) \
+            if (run_path / "videos.json").is_file() else {}
+        video = next((v for v in videos.get("videos") or []
+                      if str(v.get("bvid")) == bvid), {})
+        duration = pages.get(page) or float(video.get("duration_s") or 0)
+        if page < 1:
+            raise ReviewError("分 P 必须为正整数")
+        if pages and page not in pages:
+            raise ReviewError("分 P 不存在")
+        if not pages and page != 1:
+            raise ReviewError("分 P 不存在")
+        return transcript, pages, duration
+
+    def _segments_for(self, transcript: dict, page: int, start: float, end: float) -> str:
+        texts = []
+        for segment in transcript.get("segments") or []:
+            if int(segment.get("page") or 1) != page:
+                continue
+            try:
+                s, e = float(segment.get("start") or 0), float(segment.get("end") or 0)
+            except (TypeError, ValueError):
+                continue
+            if e > start and s < end:
+                texts.append(str(segment.get("text") or ""))
+        return "".join(texts)
+
+    @staticmethod
+    def _norm(text: str) -> str:
+        return re.sub(r"\s+", "", str(text or "")).lower()
+
+    def _validate(self, kind: str, record: dict, run_path: Path, bvid: str) -> None:
+        transcript, pages, duration = self._page_info(run_path, bvid, int(record.get("page") or 1))
+        if duration <= 0 and pages:
+            raise ReviewError("分 P 时长缺失")
         if kind == "language":
             if record.get("classification") not in CLASSIFICATIONS:
                 raise ReviewError("分类必须是 L/N/M/U")
@@ -187,9 +229,21 @@ class ReviewStore:
                     start, end = float(window["start_s"]), float(window["end_s"])
                 except (KeyError, TypeError, ValueError):
                     raise ReviewError("抽听窗口时间格式错误") from None
-                if start < 0 or end <= start:
-                    raise ReviewError("抽听窗口时间范围错误")
+                if start < 0 or end <= start or (duration and end > duration + 0.01):
+                    raise ReviewError("抽听窗口超出分 P 时长")
+            span = record.get("language_span")
+            if span is not None:
+                if not isinstance(span, list) or len(span) != 2:
+                    raise ReviewError("语言区间格式错误")
+                try:
+                    start, end = float(span[0]), float(span[1])
+                except (TypeError, ValueError):
+                    raise ReviewError("语言区间格式错误") from None
+                if start < 0 or end <= start or (duration and end > duration + 0.01):
+                    raise ReviewError("语言区间超出分 P 时长")
         elif kind == "transcript":
+            if not transcript or not transcript.get("segments"):
+                raise ReviewError("质量复核缺少文稿")
             if record.get("status") not in QUALITY_STATUS:
                 raise ReviewError("质量结论必须是 pass/fail/pending")
             if record.get("classification") not in {"L", "M"}:
@@ -200,6 +254,28 @@ class ReviewStore:
             for item in corrections:
                 if not isinstance(item, dict) or not item.get("corrected"):
                     raise ReviewError("校订记录缺少 corrected")
+                try:
+                    start, end = float(item.get("start_s")), float(item.get("end_s"))
+                except (TypeError, ValueError):
+                    raise ReviewError("校订时间格式错误") from None
+                if start < 0 or end <= start or (duration and end > duration + 0.01):
+                    raise ReviewError("校订时间超出分 P 时长")
+                source_text = self._norm(item.get("asr") or "")
+                actual = self._norm(self._segments_for(transcript, int(record.get("page") or 1), start, end))
+                if not source_text or source_text not in actual:
+                    raise ReviewError("校订原句无法对应文稿")
+            clips = record.get("clips") or []
+            if not isinstance(clips, list):
+                raise ReviewError("抽听片段格式错误")
+            for clip in clips:
+                if not isinstance(clip, dict) or clip.get("result") not in {"material", "match", "missing"}:
+                    raise ReviewError("抽听片段判定非法")
+                try:
+                    start, end = float(clip.get("start_s")), float(clip.get("end_s"))
+                except (TypeError, ValueError):
+                    raise ReviewError("抽听片段时间格式错误") from None
+                if start < 0 or end <= start or (duration and end > duration + 0.01):
+                    raise ReviewError("抽听片段超出分 P 时长")
         else:
             raise ReviewError("未知复核类型")
 

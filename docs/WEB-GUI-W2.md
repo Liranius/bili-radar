@@ -88,12 +88,21 @@ bili-radar metrics --run-dir <run_dir> --gui-dir data/gui
 - W2 API：文稿/证据/音频 Range、复核写入/CAS、M4 导入、A8-L、指纹 stale；
 - Playwright：复核中心、质量复核、rank8 校订、音频/文稿定位、路由切换；
 - 源运行哈希前后一致；
-- 全量 pytest：**269 passed, 1 skipped**（W2 实现时点）；
+- 全量 pytest：**272 passed, 1 skipped**（W2 实现时点）；
 - 唯一 skip：Windows 单文件符号链接权限限制。
 
 工作台归档截图仅保存在本机。
 
-## 7. 已执行验证
+## 7. 复审整改记录
+
+- P1-1：按 `page` 选择音频源；文稿/证据/claims 锚点统一 `page+time`；无锚点证据不跳转；rank8 全量 350 段可定位；
+- P1-2：ReviewView 详情请求序号保护 + `loadedRunId/loadedBvid` 保存目标校验；延迟/乱序响应丢弃；
+- P1-3：归档 `clip_reviews` 全量导入；质量结论优先原始 `quality_review`，与派生汇总冲突时先校验并拒绝；保留 `basis/clips`，无修改保存往返；
+- P1-4：服务端校验分 P、时间范围、语言区间、校订 ASR 与文稿段一致性、clips 判定；非法记录不改变 revision/A8-L；
+- P2-1：A8-L 增加 `denominator_detail` / `numerator_detail` / `excluded_detail`，rank4 在分母明细、不在分子明细；
+- P2-2：`Range: bytes=-N` 返回文件末尾 N 字节。
+
+## 8. 已执行验证
 
 - 复核写入/导入后同步 `a8l.json` 与 SQLite `review_index`；`/report`、`/acceptance` API 也返回同一 A8-L 摘要。
 - `tests/test_web_w2.py`：
@@ -105,16 +114,20 @@ bili-radar metrics --run-dir <run_dir> --gui-dir data/gui
   - `test_m4_import_uses_source_audio_fingerprint`
   - `test_quality_review_recalculates_a8l`
   - `test_cli_reviews_import_m4`
+  - `test_import_clips_and_noop_save_preserves_basis`
+  - `test_import_rejects_quality_conflict_before_writing`
+  - `test_invalid_reviews_are_rejected_without_mutation`
 - `bili-radar metrics` CLI 与 API 均验证 4/5。
 - M4 导入：`10` 条语言分类、`5` 条质量复核；A8-L `4/5=80%`，`L=4/M=1/N=5/U=0`。
 逐字抽听记录仅供本地复核。
 - CLI/API 一致性：`bili-radar metrics` 与 `/api/runs/<id>/metrics/a8l` 均为 `4/5 pass`。
-- Playwright：复核中心、质量复核、rank8、音频/文稿定位、路由切换、报告 A8-L。
-- 全套 pytest：**269 passed, 1 skipped**；
+- Playwright：复核中心、质量复核、rank8（含第 347 段尾部校订定位）、音频/文稿定位、路由切换、报告 A8-L；
+- Playwright 专项：`w2-audio.mjs`（P1/P2 来源、弹幕 `time_s`、无锚点证据不跳转）、`w2-race.mjs`（乱序响应/保存目标）。
+- 全套 pytest：**272 passed, 1 skipped**；
 - 两份真实运行副本 357 个文件：API 文稿/证据/音频/A8-L/复核访问前后哈希与 mtime 一致；
 - 三份 M4/AI/旧归档源数据未被 overlay 写入。
 
-## 8. W2 验收记录（实现证据，待复审）
+## 9. W2 验收记录（实现证据，待复审）
 
 | 编号 | 结果 |
 |---|---|

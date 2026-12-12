@@ -59,6 +59,13 @@ def test_transcript_evidence_and_audio_range():
         assert ranged.status_code == 206
         assert ranged.headers["content-range"].startswith("bytes 0-99/")
         assert len(ranged.content) == 100
+        suffix = client.get(f"/api/runs/{M4}/videos/{BV}/audio",
+                            headers={"range": "bytes=-100"})
+        assert suffix.status_code == 206
+        audio_file = ROOT / "data" / "runs" / M4 / "audio" / f"{BV}-p1.m4a"
+        size = audio_file.stat().st_size
+        assert suffix.headers["content-range"] == f"bytes {size - 100}-{size - 1}/{size}"
+        assert suffix.content == audio_file.read_bytes()[-100:]
         assert client.get(f"/api/runs/{M4}/videos/BV1bad/transcript").status_code == 404
         assert _snapshot(ROOT / "data" / "runs" / M4) == before
     finally:
@@ -105,6 +112,10 @@ def test_review_overlay_write_cas_and_a8l_import():
         assert (summary["numerator"], summary["denominator"]) == (4, 5)
         assert summary["counts"] == {"L": 4, "N": 5, "M": 1, "U": 0}
         assert summary["ratio"] == 0.8
+        assert len(summary["denominator_detail"]) == 5
+        assert len(summary["numerator_detail"]) == 4
+        assert 4 in {row["rank"] for row in summary["denominator_detail"]}
+        assert 4 in {row["rank"] for row in summary["excluded_detail"]}
         snapshot = json.loads((tmp / "gui" / M4 / "a8l.json").read_text(encoding="utf-8"))
         assert (snapshot["numerator"], snapshot["denominator"]) == (4, 5)
         import sqlite3
@@ -267,5 +278,102 @@ def test_cli_reviews_import_m4():
         assert data["imported"] == {"language": 10, "quality": 5, "skipped": 0}
         assert (data["a8l"]["numerator"], data["a8l"]["denominator"]) == (4, 5)
         assert (tmp / M4 / "a8l.json").exists()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+def test_import_clips_and_noop_save_preserves_basis():
+    tmp = ROOT / "data" / "_test_w2_clips"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        client = _client(tmp)
+        assert client.post(f"/api/runs/{M4}/reviews/import").status_code == 200
+        reviews = client.get(f"/api/runs/{M4}/reviews").json()["reviews"]
+        row = next(item for item in reviews if item["rank"] == 8)
+        quality = row["quality"]
+        assert len(quality["clips"]) == 5
+        assert [clip["result"] for clip in quality["clips"]] == ["material", "match", "match", "match", "material"]
+        assert len(quality["corrections"]) == 2
+        assert quality["basis"]
+        payload = {key: quality[key] for key in ("classification", "status", "page", "clips", "corrections", "basis")}
+        response = client.put(f"/api/runs/{M4}/reviews/transcript/{quality['bvid'] if 'bvid' in quality else archive_field("m4Video8")}",
+                              json=payload, headers={"If-Match": str(quality["revision"])})
+        assert response.status_code == 200
+        latest = response.json()["record"]
+        assert latest["clips"] == quality["clips"]
+        assert latest["corrections"] == quality["corrections"]
+        assert latest["basis"] == quality["basis"]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_import_rejects_quality_conflict_before_writing():
+    import pytest
+    from bili_radar.review_import import import_m4
+    from bili_radar.reviews import ReviewStore
+    from bili_radar.run import Run
+
+    tmp = ROOT / "data" / "_test_w2_conflict"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        review_data = json.loads((ROOT / "data" / "private-acceptance" / "M4-20261205" / "M4-P1-review.json").read_text(encoding="utf-8"))
+        for record in review_data["records"]:
+            if record.get("rank") == 8:
+                record["quality_review"] = "fail"
+        altered = tmp / "review.json"
+        altered.parent.mkdir(parents=True)
+        altered.write_text(json.dumps(review_data, ensure_ascii=False), encoding="utf-8")
+        store = ReviewStore(tmp / "gui")
+        with pytest.raises(ValueError):
+            import_m4(Run(ROOT / "data" / "runs" / M4), store, review_path=altered)
+        assert not (tmp / "gui").exists() or not list((tmp / "gui").rglob("*.json"))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+def test_invalid_reviews_are_rejected_without_mutation():
+    tmp = ROOT / "data" / "_test_w2_invalid"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        client = _client(tmp)
+        assert client.post(f"/api/runs/{M4}/reviews/import").status_code == 200
+        before = client.get(f"/api/runs/{M4}/metrics/a8l").json()
+        reviews = client.get(f"/api/runs/{M4}/reviews").json()["reviews"]
+        rank8 = next(item for item in reviews if item["rank"] == 8)
+        bad_quality = {
+            "classification": "L", "status": "pass", "page": 999,
+            "clips": [], "corrections": [], "basis": "invalid",
+        }
+        assert client.put(f"/api/runs/{M4}/reviews/transcript/{RANK_8}",
+                          json=bad_quality, headers={"If-Match": str(rank8["quality"]["revision"])}).status_code == 400
+        bad_time = {
+            "classification": "L", "status": "pass", "page": 1,
+            "clips": [], "corrections": [{"start_s": 5, "end_s": 1, "asr": "x", "corrected": "y"}],
+            "basis": "invalid",
+        }
+        assert client.put(f"/api/runs/{M4}/reviews/transcript/{RANK_8}",
+                          json=bad_time, headers={"If-Match": str(rank8["quality"]["revision"])}).status_code == 400
+        bad_asr = {
+            "classification": "L", "status": "pass", "page": 1,
+            "clips": [], "corrections": [{"start_s": 0, "end_s": 3.72, "asr": "完全不存在", "corrected": "y"}],
+            "basis": "invalid",
+        }
+        assert client.put(f"/api/runs/{M4}/reviews/transcript/{RANK_8}",
+                          json=bad_asr, headers={"If-Match": str(rank8["quality"]["revision"])}).status_code == 400
+        rank3 = next(item for item in reviews if item["rank"] == 3)
+        bad_language = {
+            "classification": "M", "page": 999, "basis": "invalid",
+            "windows": [{"label": "开头", "start_s": 0, "end_s": 30}],
+            "language_span": [9999, -1],
+        }
+        assert client.put(f"/api/runs/{M4}/reviews/language/{BV}",
+                          json=bad_language, headers={"If-Match": str(rank3["language"]["revision"])}).status_code == 400
+        bad_span = dict(bad_language, page=1)
+        assert client.put(f"/api/runs/{M4}/reviews/language/{BV}",
+                          json=bad_span, headers={"If-Match": str(rank3["language"]["revision"])}).status_code == 400
+        after = client.get(f"/api/runs/{M4}/metrics/a8l").json()
+        assert (after["numerator"], after["denominator"], after["status"]) == (
+            before["numerator"], before["denominator"], before["status"])
+        current = client.get(f"/api/runs/{M4}/reviews").json()["reviews"]
+        current_rank8 = next(item for item in current if item["rank"] == 8)
+        assert current_rank8["quality"]["revision"] == rank8["quality"]["revision"]
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

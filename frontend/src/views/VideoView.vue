@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../api'
 
@@ -21,8 +21,12 @@ async function load() {
   detail.value = null
   activeTab.value = 'analysis'
   try {
-    const data = await api(`/api/runs/${targetRun}/videos/${targetBvid}`)
-    if (seq === requestSeq) detail.value = data
+    const data = await api<any>(`/api/runs/${targetRun}/videos/${targetBvid}`)
+    if (seq === requestSeq) {
+      detail.value = data
+      audioPage.value = Number(data.audio?.pages?.[0]?.page || 1)
+      currentTime.value = 0
+    }
   } catch (e) {
     if (seq === requestSeq) error.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -39,12 +43,26 @@ const evidence = computed(() => detail.value?.evidence || [])
 const hasAudio = computed(() => !(detail.value?.degraded || []).includes('audio'))
 const audio = ref<HTMLAudioElement | null>(null)
 const currentTime = ref(0)
-const audioUrl = computed(() => detail.value?.audio?.pages?.[0]?.url || '')
+const audioPage = ref(1)
+const pendingSeek = ref<number | null>(null)
+const audioPages = computed(() => detail.value?.audio?.pages || [])
+const audioUrl = computed(() => audioPages.value.find((item: any) => Number(item.page) === audioPage.value)?.url || '')
 
-function seek(start: number) {
-  if (!audio.value) return
-  audio.value.currentTime = Math.max(0, Number(start) || 0)
+function applyPending() {
+  if (!audio.value || pendingSeek.value === null) return
+  audio.value.currentTime = Math.max(0, pendingSeek.value)
   audio.value.play().catch(() => undefined)
+  pendingSeek.value = null
+}
+
+function seek(page: number, start: number) {
+  const target = Math.max(1, Number(page) || 1)
+  if (!audioPages.value.some((item: any) => Number(item.page) === target)) return
+  audioPage.value = target
+  pendingSeek.value = Math.max(0, Number(start) || 0)
+  nextTick(() => {
+    if (audio.value && audio.value.readyState >= 1) applyPending()
+  })
 }
 
 function onTime() {
@@ -52,7 +70,13 @@ function onTime() {
 }
 
 function isActive(seg: any) {
-  return currentTime.value >= Number(seg.start) && currentTime.value < Number(seg.end)
+  return Number(seg.page || 1) === audioPage.value && currentTime.value >= Number(seg.start) && currentTime.value < Number(seg.end)
+}
+
+function evidenceAnchor(ev: any): { page: number; start: number } | null {
+  const raw = ev?.time_s ?? ev?.start_s ?? ev?.time_anchor?.start_s
+  if (raw === undefined || raw === null) return null
+  return { page: Number(ev.page || ev.time_anchor?.page || 1), start: Number(raw) }
 }
 </script>
 
@@ -83,9 +107,12 @@ function isActive(seg: any) {
             <div v-else class="cover placeholder">无封面</div>
           </div>
           <div class="audio-player">
-            <audio v-if="audioUrl" ref="audio" :src="audioUrl" controls @timeupdate="onTime"></audio>
+            <audio v-if="audioUrl" ref="audio" :src="audioUrl" controls @timeupdate="onTime" @loadedmetadata="applyPending"></audio>
             <div v-else class="audio-placeholder"><span>▶</span><div><strong>{{ hasAudio ? '无本地音频' : '无本地音频' }}</strong><small>可继续浏览文稿与证据。</small></div></div>
-            <small v-if="audioUrl" class="muted">当前位置 {{ Math.floor(currentTime) }}s · 点击文稿行可定位</small>
+            <div v-if="audioPages.length > 1" class="page-switch">
+              <button v-for="item in audioPages" :key="item.page" class="choice" :class="{ selected: Number(item.page) === audioPage }" @click="seek(Number(item.page), 0)">P{{ item.page }}</button>
+            </div>
+            <small v-if="audioUrl" class="muted">P{{ audioPage }} · 当前位置 {{ Math.floor(currentTime) }}s · 点击文稿/证据行可定位</small>
           </div>
           <div class="tabs">
             <button :class="{ active: activeTab === 'analysis' }" @click="activeTab = 'analysis'">分析</button>
@@ -95,15 +122,15 @@ function isActive(seg: any) {
 
           <div v-if="activeTab === 'transcript'" class="transcript-list">
             <div v-if="!segments.length" class="state empty">无可用文稿。</div>
-            <button v-for="(seg, i) in segments" :key="i" class="transcript-row" :class="{ active: isActive(seg) }" @click="seek(Number(seg.start))">
+            <button v-for="(seg, i) in segments" :key="i" class="transcript-row" :class="{ active: isActive(seg) }" @click="seek(Number(seg.page || 1), Number(seg.start))">
               <span class="time">P{{ seg.page || 1 }} · {{ seg.start }}–{{ seg.end }}s</span>
               <p>{{ seg.text }}</p>
             </button>
           </div>
           <div v-else-if="activeTab === 'evidence'" class="evidence-list">
             <div v-if="!evidence.length" class="state empty">无证据记录。</div>
-            <article v-for="ev in evidence" :key="ev.id" class="evidence-item clickable" @click="seek(Number(ev.start_s ?? ev.time_anchor?.start_s ?? 0))">
-              <div><code>{{ ev.id }}</code><span class="pill">{{ ev.source }}</span><small v-if="ev.start_s !== undefined" class="muted">P{{ ev.page || 1 }} · {{ ev.start_s }}s</small></div>
+            <article v-for="ev in evidence" :key="ev.id" class="evidence-item" :class="{ clickable: evidenceAnchor(ev) }" @click="evidenceAnchor(ev) && seek(evidenceAnchor(ev)!.page, evidenceAnchor(ev)!.start)">
+              <div><code>{{ ev.id }}</code><span class="pill">{{ ev.source }}</span><small v-if="evidenceAnchor(ev)" class="muted">P{{ evidenceAnchor(ev)!.page }} · {{ evidenceAnchor(ev)!.start }}s</small></div>
               <p>{{ ev.sent_text }}</p>
               <small v-if="ev.original_text && ev.original_text !== ev.sent_text">本地原文：{{ ev.original_text }}</small>
             </article>
@@ -119,7 +146,7 @@ function isActive(seg: any) {
               <div class="claim-meta"><span class="pill">{{ claim.claim_type }}</span><code>{{ claim.evidence_id }}</code><span v-if="claim.verification === 'verified'" class="ok">已回查</span></div>
               <blockquote>{{ claim.quote }}</blockquote>
               <p class="muted">{{ claim.why }}</p>
-              <button v-if="claim.time_anchor" class="anchor-link" @click="seek(Number(claim.time_anchor.start_s))">定位 P{{ claim.time_anchor.page }} · {{ claim.time_anchor.start_s }}–{{ claim.time_anchor.end_s }}s</button>
+              <button v-if="claim.time_anchor" class="anchor-link" @click="seek(Number(claim.time_anchor.page || 1), Number(claim.time_anchor.start_s))">定位 P{{ claim.time_anchor.page }} · {{ claim.time_anchor.start_s }}–{{ claim.time_anchor.end_s }}s</button>
             </article>
           </div>
         </section>

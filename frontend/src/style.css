@@ -267,3 +267,10 @@ blockquote { margin: 0 0 6px; border-left: 3px solid var(--brand); padding-left:
 .evidence-item.clickable { cursor: pointer; }
 .evidence-item.clickable:hover { background: #eef4ff; }
 .anchor-link { border: 0; background: transparent; color: var(--brand); padding: 0; margin-top: 4px; font-size: 10px; cursor: pointer; }
+
+.clip-list { display: flex; flex-direction: column; gap: 6px; }
+.clip-row { width: 100%; text-align: left; border: 1px solid var(--line); background: #fff; cursor: pointer; font: inherit; display: grid; grid-template-columns: 60px 160px 70px 1fr; gap: 8px; align-items: center; font-size: 11px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
+.clip-row small { color: var(--muted); }
+
+.page-switch { display: flex; gap: 6px; }
+@media (max-width: 700px) { .clip-row { grid-template-columns: 50px 1fr; } }

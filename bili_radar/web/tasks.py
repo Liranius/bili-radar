@@ -296,6 +296,15 @@ class TaskManager:
         for task in store.active():
             if task["status"] == "queued":
                 self.executor.submit(self._run, task["task_id"])
+        # 清理上次进程在“已成功但 pending 尚未删除”窗口崩溃留下的临时标记。
+        for task in store.list(limit=1000):
+            if task["status"] not in {"succeeded", "failed", "canceled", "interrupted"}:
+                continue
+            run_dir = self.runs_dir / task["run_id"]
+            pending = run_dir / "discovery" / "recovery-pending.json"
+            stopped = run_dir / "discovery" / "stopped.json"
+            if pending.is_file() and not stopped.is_file():
+                pending.unlink(missing_ok=True)
 
     def _heartbeat_loop(self) -> None:
         while not self._stop.wait(HEARTBEAT_INTERVAL):
@@ -511,12 +520,36 @@ class TaskManager:
             if task_id in self.cancelled or self._cancel_requested(task_id):
                 raise TaskCanceled()
             run = Run(self.runs_dir / task["run_id"])
-            stop_backup = self._clear_stop_marker(run)
-            if self.store.finish(task_id, "succeeded", "done", result=result, worker_id=self.worker_id):
+            stop_backup = None
+            pending = False
+            try:
+                if (run.path / "discovery" / "stopped.json").is_file():
+                    self._begin_recovery(run)
+                    pending = True
+                stop_backup = self._clear_stop_marker(run)
+                finished = self.store.finish(task_id, "succeeded", "done", result=result,
+                                             worker_id=self.worker_id)
+            except Exception:
+                self._restore_stop_marker(run, stop_backup)
+                if pending:
+                    self._end_recovery(run)
+                raise
+            if finished:
+                if pending:
+                    try:
+                        self._end_recovery(run)
+                    except Exception as cleanup_error:  # noqa: BLE001
+                        self.store.update(task_id, status="failed", phase="failed",
+                                          error=f"恢复清理失败：{cleanup_error}")
+                        self._event(task_id, "failed", {"status": "failed", "phase": "failed",
+                                                        "error": f"恢复清理失败：{cleanup_error}"})
+                        return
                 self._event(task_id, "succeeded", {"status": "succeeded", "phase": "done",
                                                    "progress": 1.0, "result": result})
             else:
                 self._restore_stop_marker(run, stop_backup)
+                if pending:
+                    self._end_recovery(run)
                 if self._cancel_requested(task_id):
                     self._finish_canceled(task_id, self.task_results.get(task_id))
         except TaskCanceled:
@@ -575,33 +608,16 @@ class TaskManager:
         return {"selected": 0, "status": "stub"}
 
     @staticmethod
-    def _clear_stop_marker(run: Run) -> dict | None:
-        stopped = run.path / "discovery" / "stopped.json"
-        if not stopped.is_file():
-            return None
-        try:
-            data = json.loads(stopped.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            data = None
-        manifest = run.read_json("manifest.json", {}) or {}
-        stage_backup = json.loads(json.dumps((manifest.get("stages") or {}).get("discover") or {}))
-        history_dir = run.path / "discovery" / "stopped-history"
-        history_dir.mkdir(parents=True, exist_ok=True)
-        history_name = time.strftime("stopped-%Y%m%dT%H%M%S") + ".json"
-        try:
-            (history_dir / history_name).write_text(
-                json.dumps(data or {}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        except OSError:
-            pass
-        stopped.unlink(missing_ok=True)
-        stage = manifest.setdefault("stages", {}).setdefault("discover", {})
-        stage.pop("stopped", None)
-        stage["recovered_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
-        histories = stage.setdefault("stop_history", [])
-        histories.append({"reason": (data or {}).get("reason"), "at": (data or {}).get("at"),
-                          "history_file": f"discovery/stopped-history/{history_name}"})
-        run.write_json("manifest.json", manifest)
-        return {"path": stopped, "data": data, "stage": stage_backup}
+    def _recovery_pending_path(run: Run) -> Path:
+        return run.path / "discovery" / "recovery-pending.json"
+
+    def _begin_recovery(self, run: Run) -> None:
+        self._recovery_pending_path(run).write_text(
+            json.dumps({"started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")},
+                       ensure_ascii=False) + "\n", encoding="utf-8")
+
+    def _end_recovery(self, run: Run) -> None:
+        self._recovery_pending_path(run).unlink(missing_ok=True)
 
     @staticmethod
     def _restore_stop_marker(run: Run, backup: dict | None) -> None:
@@ -615,6 +631,37 @@ class TaskManager:
         manifest = run.read_json("manifest.json", {}) or {}
         manifest.setdefault("stages", {})["discover"] = backup.get("stage") or {}
         run.write_json("manifest.json", manifest)
+
+    @staticmethod
+    def _clear_stop_marker(run: Run) -> dict | None:
+        stopped = run.path / "discovery" / "stopped.json"
+        if not stopped.is_file():
+            return None
+        try:
+            data = json.loads(stopped.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = None
+        manifest = run.read_json("manifest.json", {}) or {}
+        stage_backup = json.loads(json.dumps((manifest.get("stages") or {}).get("discover") or {}))
+        history_dir = run.path / "discovery" / "stopped-history"
+        history_dir.mkdir(parents=True, exist_ok=True)
+        history_name = time.strftime("stopped-%Y%m%dT%H%M%S") + ".json"
+        (history_dir / history_name).write_text(
+            json.dumps(data or {}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        stage = manifest.setdefault("stages", {}).setdefault("discover", {})
+        stage.pop("stopped", None)
+        stage["recovered_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        histories = stage.setdefault("stop_history", [])
+        histories.append({"reason": (data or {}).get("reason"), "at": (data or {}).get("at"),
+                          "history_file": f"discovery/stopped-history/{history_name}"})
+        run.write_json("manifest.json", manifest)
+        try:
+            stopped.unlink(missing_ok=True)
+        except OSError:
+            manifest.setdefault("stages", {})["discover"] = stage_backup
+            run.write_json("manifest.json", manifest)
+            raise
+        return {"path": stopped, "data": data, "stage": stage_backup}
 
     @staticmethod
     def _write_discover_stopped(run: Run, reason: str, message: str, requests: int) -> None:

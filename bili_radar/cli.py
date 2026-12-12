@@ -438,6 +438,9 @@ def _run_discover(args: argparse.Namespace) -> int:
 
 
 def _ensure_valid_run(run: Run, *, require_videos: bool = True) -> bool:
+    if (run.path / "discovery" / "recovery-pending.json").exists():
+        print("× 该运行正在确认恢复结果，请稍后重试", file=sys.stderr)
+        return False
     if (run.path / "discovery" / "stopped.json").exists():
         print("× 该运行已停止，不能进入下游；请重新执行 discover", file=sys.stderr)
         return False

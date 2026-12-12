@@ -1250,3 +1250,147 @@ def test_discover_cancel_normal_result_recorded_and_resumable(monkeypatch):
         assert cli.returncode == 0, cli.stderr
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_success_commit_failure_keeps_stop_and_cli_rejects(monkeypatch):
+    import bili_radar.web.tasks as task_module
+
+    tmp = ROOT / "data" / "_test_w3_commit_failure"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _client(tmp)
+        run = Run.create(tmp / "runs", "提交失败", {"mode": "ranking", "rid": 0})
+        query = {"mode": "ranking", "source": "ranking", "rid": 0, "limit": 10}
+        run.write_json("manifest.json", {"run_id": run.path.name, "query": query,
+                                         "stages": {"discover": {"stopped": "budget_exhausted"}}})
+        run.write_json("videos.json", {"query": query,
+                                      "coverage": {"value": "partial", "stop_reason": "budget_exhausted",
+                                                   "selected_count": 1},
+                                      "videos": [{"bvid": "BV1commitfail", "rank": 1}]})
+        run.write_json("discovery/stopped.json", {"reason": "budget_exhausted"})
+
+        class FakeClient:
+            stats = {"requests": 1}
+
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(task_module, "BiliClient", FakeClient)
+        monkeypatch.setattr(task_module, "fetch_run", lambda *a, **k: {"count": 1, "material_count": 1})
+        monkeypatch.setattr(task_module, "transcribe_run", lambda *a, **k: {"count": 1, "usable": 1, "results": []})
+        old = app.state.task_store.create(run.path.name, "pipeline", query, "commit-old")
+        app.state.task_store.update(old["task_id"], status="failed")
+        original_finish = app.state.task_store.finish
+
+        def fail_success(*args, **kwargs):
+            if len(args) > 1 and args[1] == "succeeded":
+                raise RuntimeError("sqlite commit failed")
+            return original_finish(*args, **kwargs)
+
+        monkeypatch.setattr(app.state.task_store, "finish", fail_success)
+        resumed = client.post(f"/api/tasks/{old['task_id']}/resume")
+        assert resumed.status_code == 200
+        final = _wait(client, resumed.json()["task"]["task_id"])
+        assert final["status"] == "failed"
+        assert (run.path / "discovery" / "stopped.json").is_file()
+        assert not (run.path / "discovery" / "recovery-pending.json").exists()
+        cli = subprocess.run([sys.executable, "-m", "bili_radar", "report",
+                              "--run-dir", run.path.name, "--runs-dir", str(tmp / "runs"),
+                              "--format", "md", "--quiet"],
+                             cwd=ROOT, capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=30)
+        assert cli.returncode == 2
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_stop_history_write_failure_keeps_stop(monkeypatch):
+    import bili_radar.web.tasks as task_module
+
+    tmp = ROOT / "data" / "_test_w3_history_failure"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _client(tmp)
+        run = Run.create(tmp / "runs", "历史失败", {"mode": "keyword", "keyword": "history"})
+        query = {"mode": "keyword", "source": "keyword", "keyword": "history", "limit": 10}
+        run.write_json("manifest.json", {"run_id": run.path.name, "query": query,
+                                         "stages": {"discover": {"stopped": "budget_exhausted"}}})
+        run.write_json("videos.json", {"query": query,
+                                      "coverage": {"value": "partial", "stop_reason": "budget_exhausted",
+                                                   "selected_count": 1},
+                                      "videos": [{"bvid": "BV1histfail", "rank": 1}]})
+        run.write_json("discovery/stopped.json", {"reason": "budget_exhausted"})
+        (run.path / "discovery" / "stopped-history").write_text("blocked", encoding="utf-8")
+
+        class FakeClient:
+            stats = {"requests": 1}
+
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(task_module, "BiliClient", FakeClient)
+        monkeypatch.setattr(task_module, "fetch_run", lambda *a, **k: {"count": 1, "material_count": 1})
+        monkeypatch.setattr(task_module, "transcribe_run", lambda *a, **k: {"count": 1, "usable": 1, "results": []})
+        old = app.state.task_store.create(run.path.name, "pipeline", query, "history-old")
+        app.state.task_store.update(old["task_id"], status="failed")
+        resumed = client.post(f"/api/tasks/{old['task_id']}/resume")
+        assert resumed.status_code == 200
+        final = _wait(client, resumed.json()["task"]["task_id"])
+        assert final["status"] == "failed"
+        assert (run.path / "discovery" / "stopped.json").is_file()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_manifest_cleanup_failure_keeps_stop(monkeypatch):
+    import bili_radar.web.tasks as task_module
+
+    tmp = ROOT / "data" / "_test_w3_manifest_failure"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _client(tmp)
+        run = Run.create(tmp / "runs", "清单失败", {"mode": "keyword", "keyword": "manifest"})
+        query = {"mode": "keyword", "source": "keyword", "keyword": "manifest", "limit": 10}
+        run.write_json("manifest.json", {"run_id": run.path.name, "query": query,
+                                         "stages": {"discover": {"stopped": "budget_exhausted"}}})
+        run.write_json("videos.json", {"query": query,
+                                      "coverage": {"value": "partial", "stop_reason": "budget_exhausted",
+                                                   "selected_count": 1},
+                                      "videos": [{"bvid": "BV1manfail", "rank": 1}]})
+        run.write_json("discovery/stopped.json", {"reason": "budget_exhausted"})
+
+        class FakeClient:
+            stats = {"requests": 1}
+
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(task_module, "BiliClient", FakeClient)
+        monkeypatch.setattr(task_module, "fetch_run", lambda *a, **k: {"count": 1, "material_count": 1})
+        monkeypatch.setattr(task_module, "transcribe_run", lambda *a, **k: {"count": 1, "usable": 1, "results": []})
+        old = app.state.task_store.create(run.path.name, "pipeline", query, "manifest-old")
+        app.state.task_store.update(old["task_id"], status="failed")
+        original_write = task_module.Run.write_json
+
+        def fail_manifest(self, name, data):
+            if name == "manifest.json":
+                raise RuntimeError("manifest write failed")
+            return original_write(self, name, data)
+
+        monkeypatch.setattr(task_module.Run, "write_json", fail_manifest)
+        resumed = client.post(f"/api/tasks/{old['task_id']}/resume")
+        assert resumed.status_code == 200
+        final = _wait(client, resumed.json()["task"]["task_id"])
+        assert final["status"] == "failed"
+        assert (run.path / "discovery" / "stopped.json").is_file()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

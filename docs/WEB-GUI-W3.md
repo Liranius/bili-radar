@@ -72,7 +72,7 @@ W4 的 Agent 交接、报告生成与选题不在本阶段。
 - 恢复：复制原任务参数创建新任务；已有有效 `videos.json`（非 `queued` 占位）视为冻结榜单，跳过发现；已有 `enrich/`、`transcripts/` 由现有阶段逻辑跳过/续跑；
 - 已有冻结榜单禁止通过 `/api/tasks` 的 `discover/pipeline` 隐式覆盖；需要重新发现必须新建运行；
 - 预算耗尽/平台拦截：创建/恢复前检查共享预算并前置拒绝；运行中停止任务 `failed`，`phase=blocked`，保留部分发现结果与停止原因；
-- 停止标记：当前有效 `discovery/stopped.json` 阻止 CLI 下游；恢复成功且写入 `succeeded` 后解除，原停止记录移入 `discovery/stopped-history/` 并写入 `manifest.stages.discover.stop_history`；
+- 停止标记：当前有效 `discovery/stopped.json` 阻止 CLI 下游；恢复提交期间写 `discovery/recovery-pending.json`，归档历史并清理停止标记，成功状态提交后移除 pending；清理/提交异常时保留停止并移除 pending，CLI 对 pending/stopped 均拒绝；原停止记录移入 `discovery/stopped-history/` 并写入 `manifest.stages.discover.stop_history`；
 - 部分候选恢复：保留 `coverage=partial` 事实，不标为完整发现；解除停止标记后允许下游及 A6 使用现有部分样本；
 - 合法空排行榜：`coverage.value=empty` 视为成功空样本，跳过 fetch/transcribe；
 - 任务成功后才在 UI 显示“打开运行”。
@@ -98,7 +98,7 @@ W4 的 Agent 交接、报告生成与选题不在本阶段。
   - `test_invalid_task_parameters`
   - `test_cancel_running_task_does_not_become_success`
   - `test_create_task_for_existing_run_and_idempotency`
-- `tests/test_web_w3_review.py`（29）：
+- `tests/test_web_w3_review.py`（32）：
   - `test_resume_frozen_does_not_rediscover`
   - `test_budget_precheck_and_partial_discovery`
   - `test_gui_artifacts_match_cli_contract`
@@ -128,9 +128,12 @@ W4 的 Agent 交接、报告生成与选题不在本阶段。
   - `test_partial_fetch_result_is_partial_and_retryable`
   - `test_discover_cancel_after_result_records_execution_and_stop`
   - `test_discover_cancel_normal_result_recorded_and_resumable`
+  - `test_success_commit_failure_keeps_stop_and_cli_rejects`
+  - `test_stop_history_write_failure_keeps_stop`
+  - `test_manifest_cleanup_failure_keeps_stop`
 - `tests/test_web_w3_cli_parity.py`（1）：
   - `test_cli_and_gui_discovery_artifact_contract`（真实 CLI 阶段 + Web 阶段，模拟外部发现）
-- 当前全套 pytest：**325 passed, 1 skipped**（W1 25、W2 25、W3 39，另有基础回归）
+- 当前全套 pytest：**328 passed, 1 skipped**（W1 25、W2 25、W3 42，另有基础回归）
 - `frontend/e2e/w3-resume.mjs`：创建→取消→恢复→新任务成功→刷新→localStorage 更新；
 - `frontend/e2e/w3-smoke.mjs`：
   - 关键词任务创建、成功、刷新恢复；

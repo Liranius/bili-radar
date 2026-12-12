@@ -567,6 +567,15 @@ class TaskManager:
             time.sleep(0.3)
         return {"selected": 0, "status": "stub"}
 
+    @staticmethod
+    def _write_discover_stopped(run: Run, reason: str, message: str, requests: int) -> None:
+        run.write_json("discovery/stopped.json", {
+            "reason": reason, "message": message,
+            "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "budget": {"requests": requests},
+        })
+        run.record_stage("discover", stopped=reason, requests=requests)
+
     def _real(self, task: dict) -> dict:
         task_id = task["task_id"]
         run = Run(self.runs_dir / task["run_id"])
@@ -632,8 +641,8 @@ class TaskManager:
                                          requests=result["requests"], selected=0,
                                          error=str(exc))
                     if isinstance(exc, StopSignal):
-                        run.record_stage("discover", stopped=exc.reason,
-                                         requests=result["requests"])
+                        self._write_discover_stopped(run, exc.reason, str(exc),
+                                                     result["requests"])
                     raise
                 else:
                     run.record_execution("discover", time.time() - started, success=success,
@@ -654,6 +663,8 @@ class TaskManager:
                     if stop in {"blocked", "budget_exhausted"}:
                         result.update(status="blocked", degraded=[stop])
                         set_requests()
+                        self._write_discover_stopped(run, stop, "请求预算耗尽或平台拦截",
+                                                     result["requests"])
                         raise TaskStopped(stop, "请求预算耗尽或平台拦截，零候选",
                                           result, phase="blocked")
                     result.update(status="failed", degraded=[stop or "zero_candidates"])
@@ -664,6 +675,8 @@ class TaskManager:
                 if stop in {"blocked", "budget_exhausted"}:
                     result.update(status="blocked", degraded=[stop])
                     set_requests()
+                    self._write_discover_stopped(run, stop, "请求预算耗尽或平台拦截",
+                                                 result["requests"])
                     raise TaskStopped(stop, "请求预算耗尽或平台拦截，已保存部分发现结果",
                                       result, phase="blocked")
                 if value == "partial":

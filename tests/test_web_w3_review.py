@@ -705,6 +705,7 @@ def test_discover_stop_records_failed_execution(monkeypatch):
         assert discover and discover[-1]["success"] is False
         assert "discover" in manifest["stages"], manifest
         assert manifest["stages"]["discover"].get("stopped") == "blocked", manifest["stages"]
+        assert (run.path / "discovery" / "stopped.json").is_file()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

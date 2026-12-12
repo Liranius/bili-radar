@@ -98,6 +98,17 @@ def test_task_sse_progress_and_end():
                     events.append(line.split(":", 1)[1].strip())
         assert "progress" in events
         assert events[-1] == "end"
+        last_id = 0
+        with client.stream("GET", f"/api/tasks/{task_id}/events") as stream:
+            for line in stream.iter_lines():
+                if line.startswith("id: "):
+                    last_id = max(last_id, int(line[4:]))
+        replay = []
+        with client.stream("GET", f"/api/tasks/{task_id}/events", headers={"Last-Event-ID": str(last_id)}) as stream:
+            for line in stream.iter_lines():
+                if line.startswith("event:"):
+                    replay.append(line.split(":", 1)[1].strip())
+        assert replay == ["end"]
         task = client.get(f"/api/tasks/{task_id}").json()
         assert task["status"] == "succeeded"
         assert client.get("/api/state/limits").status_code == 200
@@ -212,5 +223,22 @@ def test_invalid_task_parameters():
         assert client.post("/api/runs", json={"mode": "keyword", "keyword": "  "}).status_code == 400
         assert client.post("/api/runs", json={"mode": "keyword", "keyword": "x", "days": 0}).status_code == 400
         assert client.post("/api/runs", json={"mode": "ranking", "rid": 0, "limit": 11}).status_code == 400
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_cancel_running_task_does_not_become_success():
+    tmp = ROOT / "data" / "_test_w3_cancel_running"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _app(tmp, stub=False)
+        app.state.tasks.pipeline = lambda task_id, task: time.sleep(0.5)
+        task = client.post("/api/runs", json={"mode": "keyword", "keyword": "cancel-running"}).json()["task"]
+        deadline = time.time() + 5
+        while time.time() < deadline and client.get(f"/api/tasks/{task['task_id']}").json()["status"] != "running":
+            time.sleep(0.02)
+        assert client.post(f"/api/tasks/{task['task_id']}/cancel").status_code == 200
+        time.sleep(0.8)
+        assert client.get(f"/api/tasks/{task['task_id']}").json()["status"] == "canceled"
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

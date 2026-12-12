@@ -88,20 +88,35 @@ W4 的 Agent 交接、报告生成与选题不在本阶段。
 
 ## 6. 验证
 
-- `tests/test_web_w3.py`：
+- `tests/test_web_w3.py`（9）：
   - `test_create_run_idempotency_and_artifacts`
   - `test_cancel_and_resume_task`
-  - `test_task_sse_progress_and_end`（含 Last-Event-ID 重连）
-  - `test_cancel_running_task_does_not_become_success`
+  - `test_task_sse_progress_and_end`
   - `test_single_heavy_task_conflict_and_failure_status`
   - `test_running_task_interrupted_on_app_start`
   - `test_real_pipeline_calls_discover_fetch_transcribe`
   - `test_invalid_task_parameters`
-  - `test_cancel_at_success_boundary_finishes_canceled`
-  - `test_discover_stop_records_failed_execution`
+  - `test_cancel_running_task_does_not_become_success`
+  - `test_create_task_for_existing_run_and_idempotency`
+- `tests/test_web_w3_review.py`（29）：
+  - `test_resume_frozen_does_not_rediscover`
+  - `test_budget_precheck_and_partial_discovery`
+  - `test_gui_artifacts_match_cli_contract`
+  - `test_idempotent_concurrent_creation_has_no_orphan_run`
+  - `test_cancel_running_is_canceling_then_terminal`
+  - `test_store_heartbeat_prevents_other_process_interrupt`
+  - `test_empty_ranking_completes_without_fetch`
+  - `test_cancel_during_stage_exception_stays_canceled`
+  - `test_m4_frozen_run_rejects_empty_discover_params`
+  - `test_two_process_heartbeat_and_real_exit`
+  - `test_resume_failed_canceled_interrupted_keeps_frozen_videos`
+  - `test_concurrent_different_keys_only_one_run`
+  - `test_existing_run_duplicate_idempotency_while_running`
   - `test_zero_candidate_failure_is_not_success_and_can_rediscover`
   - `test_failed_fetch_has_execution_record`
   - `test_unfrozen_run_inherits_all_query_fields`
+  - `test_cancel_at_success_boundary_finishes_canceled`
+  - `test_discover_stop_records_failed_execution`
   - `test_real_web_service_exit_and_immediate_restart`（真实独立 Web 服务进程）
   - `test_queued_placeholder_cannot_be_treated_as_empty`
   - `test_old_success_execution_does_not_mask_new_fetch_failure`
@@ -109,28 +124,13 @@ W4 的 Agent 交接、报告生成与选题不在本阶段。
   - `test_partial_frozen_recovery_clears_stop_but_keeps_partial`
   - `test_ranking_budget_exception_writes_stop_and_failed_execution`
   - `test_source_conflict_rejected`
-  - `test_resume_clears_stop_marker_and_cli_can_emit_jobs`
-  - `test_partial_frozen_recovery_clears_stop_but_keeps_partial`
-  - `test_ranking_budget_exception_writes_stop_and_failed_execution`
   - `test_cancel_preserves_partial_result_and_requests`
   - `test_partial_fetch_result_is_partial_and_retryable`
+  - `test_discover_cancel_after_result_records_execution_and_stop`
+  - `test_discover_cancel_normal_result_recorded_and_resumable`
+- `tests/test_web_w3_cli_parity.py`（1）：
   - `test_cli_and_gui_discovery_artifact_contract`（真实 CLI 阶段 + Web 阶段，模拟外部发现）
-  - `test_create_task_for_existing_run_and_idempotency`
-- 当前全套 pytest：**323 passed, 1 skipped**（W1 25、W2 25、W3 37，另有基础回归）
-- `tests/test_web_w3_review.py`：
-  - `test_resume_frozen_does_not_rediscover`
-  - `test_resume_failed_canceled_interrupted_keeps_frozen_videos`
-  - `test_m4_frozen_run_rejects_empty_discover_params`
-  - `test_budget_precheck_and_partial_discovery`
-  - `test_gui_artifacts_match_cli_contract`
-  - `test_idempotent_concurrent_creation_has_no_orphan_run`
-  - `test_concurrent_different_keys_only_one_run`
-  - `test_cancel_running_is_canceling_then_terminal`
-  - `test_cancel_during_stage_exception_stays_canceled`
-  - `test_store_heartbeat_prevents_other_process_interrupt`
-  - `test_two_process_heartbeat_and_real_exit`
-  - `test_empty_ranking_completes_without_fetch`
-  - `test_existing_run_duplicate_idempotency_while_running`
+- 当前全套 pytest：**325 passed, 1 skipped**（W1 25、W2 25、W3 39，另有基础回归）
 - `frontend/e2e/w3-resume.mjs`：创建→取消→恢复→新任务成功→刷新→localStorage 更新；
 - `frontend/e2e/w3-smoke.mjs`：
   - 关键词任务创建、成功、刷新恢复；

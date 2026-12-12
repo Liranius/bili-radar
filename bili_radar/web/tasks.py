@@ -643,7 +643,6 @@ class TaskManager:
         try:
             if task["type"] in {"pipeline", "discover"} and not frozen:
                 started = time.time()
-                success = False
                 discovery: dict[str, Any] = {}
                 coverage: dict[str, Any] = {}
                 try:
@@ -656,35 +655,6 @@ class TaskManager:
                             keyword=str(params.get("keyword") or ""),
                             days=int(params.get("days") or 30),
                             limit=int(params.get("limit") or 10), filters=dict(DEFAULT_FILTERS)))
-                    coverage = discovery.get("coverage") or {}
-                    snapshot_id = (discovery.get("query") or {}).get("snapshot_id") or ""
-                    if params.get("mode") == "ranking":
-                        snapshot_items = discovery.pop("snapshot_items", [])
-                        if snapshot_id:
-                            run.write_json(
-                                f"discovery/ranking-{int(params.get('rid') or 0)}-{snapshot_id[:12]}.json",
-                                {"source": "ranking",
-                                 "endpoint": "/x/web-interface/ranking/v2",
-                                 "rid": int(params.get("rid") or 0),
-                                 "snapshot_id": snapshot_id,
-                                 "snapshot_at": (discovery.get("query") or {}).get("snapshot_at"),
-                                 "returned": coverage.get("returned"),
-                                 "candidate_count": coverage.get("candidate_count"),
-                                 "filter_rules": (discovery.get("query") or {}).get("filter_rules"),
-                                 "note": (discovery.get("ranking") or {}).get("note") or "",
-                                 "ranking_hash": (discovery.get("ranking") or {}).get("ranking_hash") or "",
-                                 "items": snapshot_items})
-                    discovery["run_id"] = run.path.name
-                    run.write_json("videos.json", discovery)
-                    run.record_stage("discover", coverage=coverage.get("value"),
-                                     stop_reason=coverage.get("stop_reason"),
-                                     candidates=coverage.get("candidate_count"),
-                                     returned=coverage.get("returned"),
-                                     selected=coverage.get("selected_count"),
-                                     snapshot_id=snapshot_id,
-                                     filter_rules=(discovery.get("query") or {}).get("filter_rules"),
-                                     business_requests=1, requests=set_requests())
-                    success = coverage.get("stop_reason") not in {"blocked", "budget_exhausted"}
                 except BaseException as exc:
                     set_requests()
                     run.record_execution("discover", time.time() - started, success=False,
@@ -692,22 +662,49 @@ class TaskManager:
                                          error=str(exc))
                     if isinstance(exc, (StopSignal, BudgetExceeded)):
                         reason = getattr(exc, "reason", "budget_exhausted")
-                        self._write_discover_stopped(run, reason, str(exc),
-                                                     result["requests"])
+                        self._write_discover_stopped(run, reason, str(exc), result["requests"])
                     raise
-                result.update(selected=int(coverage.get("selected_count") or 0),
-                              discovery={"coverage": coverage, "snapshot_id": snapshot_id,
-                                         "stop_reason": coverage.get("stop_reason")})
-                self._phase(task_id, "discover", 0.35, selected=result["selected"])
+                coverage = discovery.get("coverage") or {}
+                snapshot_id = (discovery.get("query") or {}).get("snapshot_id") or ""
+                if params.get("mode") == "ranking":
+                    snapshot_items = discovery.pop("snapshot_items", [])
+                    if snapshot_id:
+                        run.write_json(
+                            f"discovery/ranking-{int(params.get('rid') or 0)}-{snapshot_id[:12]}.json",
+                            {"source": "ranking",
+                             "endpoint": "/x/web-interface/ranking/v2",
+                             "rid": int(params.get("rid") or 0),
+                             "snapshot_id": snapshot_id,
+                             "snapshot_at": (discovery.get("query") or {}).get("snapshot_at"),
+                             "returned": coverage.get("returned"),
+                             "candidate_count": coverage.get("candidate_count"),
+                             "filter_rules": (discovery.get("query") or {}).get("filter_rules"),
+                             "note": (discovery.get("ranking") or {}).get("note") or "",
+                             "ranking_hash": (discovery.get("ranking") or {}).get("ranking_hash") or "",
+                             "items": snapshot_items})
+                discovery["run_id"] = run.path.name
+                run.write_json("videos.json", discovery)
+                run.record_stage("discover", coverage=coverage.get("value"),
+                                 stop_reason=coverage.get("stop_reason"),
+                                 candidates=coverage.get("candidate_count"),
+                                 returned=coverage.get("returned"),
+                                 selected=coverage.get("selected_count"),
+                                 snapshot_id=snapshot_id,
+                                 filter_rules=(discovery.get("query") or {}).get("filter_rules"),
+                                 business_requests=1, requests=set_requests())
                 videos = discovery.get("videos") or []
                 value = str(coverage.get("value") or "")
                 stop = str(coverage.get("stop_reason") or "")
+                result.update(selected=int(coverage.get("selected_count") or 0),
+                              discovery={"coverage": coverage, "snapshot_id": snapshot_id,
+                                         "stop_reason": stop})
                 if not videos:
                     if value == "empty" or (value == "complete" and stop in {"", "natural_end"}):
                         result.update(status="empty", degraded=["empty_snapshot"])
                         set_requests()
                         run.record_execution("discover", time.time() - started, success=True,
                                              requests=result["requests"], selected=0)
+                        self._phase(task_id, "discover", 0.35, selected=0)
                         return result
                     if stop in {"blocked", "budget_exhausted"}:
                         result.update(status="blocked", degraded=[stop])
@@ -717,6 +714,7 @@ class TaskManager:
                                              error=stop)
                         self._write_discover_stopped(run, stop, "请求预算耗尽或平台拦截",
                                                      result["requests"])
+                        self._phase(task_id, "discover", 0.35, selected=0)
                         raise TaskStopped(stop, "请求预算耗尽或平台拦截，零候选",
                                           result, phase="blocked")
                     result.update(status="failed", degraded=[stop or "zero_candidates"])
@@ -724,6 +722,7 @@ class TaskManager:
                     run.record_execution("discover", time.time() - started, success=False,
                                          requests=result["requests"], selected=0,
                                          error=stop or "zero_candidates")
+                    self._phase(task_id, "discover", 0.35, selected=0)
                     raise TaskStopped(stop or "zero_candidates",
                                       "发现失败或响应不完整，零候选",
                                       result, phase="failed")
@@ -736,20 +735,31 @@ class TaskManager:
                                          error=stop)
                     self._write_discover_stopped(run, stop, "请求预算耗尽或平台拦截",
                                                  result["requests"])
+                    self._phase(task_id, "discover", 0.35, selected=result["selected"])
                     raise TaskStopped(stop, "请求预算耗尽或平台拦截，已保存部分发现结果",
                                       result, phase="blocked")
                 if value == "partial":
                     result["degraded"].append(stop or "partial")
+                set_requests()
                 run.record_execution("discover", time.time() - started, success=True,
                                      requests=result["requests"],
                                      selected=coverage.get("selected_count", 0))
+                self._phase(task_id, "discover", 0.35, selected=result["selected"])
             elif frozen:
-                self._phase(task_id, "discover", 0.35)
+                started = time.time()
                 payload = run.read_json("videos.json", {}) or {}
                 coverage = payload.get("coverage") or {}
-                result["discovery"] = {"coverage": coverage, "skipped": True}
+                result["discovery"] = {"coverage": coverage, "skipped": True,
+                                       "reused_frozen": True}
                 result["selected"] = int(coverage.get("selected_count") or 0)
                 result["discovery_skipped"] = True
+                if str(coverage.get("value") or "") == "partial":
+                    result["degraded"].append(str(coverage.get("stop_reason") or "partial"))
+                set_requests()
+                run.record_execution("discover", time.time() - started, success=True,
+                                     requests=result["requests"],
+                                     selected=result["selected"], reused_frozen=True)
+                self._phase(task_id, "discover", 0.35, selected=result["selected"])
 
             payload = run.read_json("videos.json", {}) or {}
             videos = payload.get("videos") or []

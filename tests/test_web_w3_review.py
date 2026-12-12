@@ -712,6 +712,12 @@ def test_discover_stop_records_failed_execution(monkeypatch):
         assert "discover" in manifest["stages"], manifest
         assert manifest["stages"]["discover"].get("stopped") == "blocked", manifest["stages"]
         assert (run.path / "discovery" / "stopped.json").is_file()
+        cli = subprocess.run([sys.executable, "-m", "bili_radar", "report",
+                              "--run-dir", run.path.name, "--runs-dir", str(tmp / "runs"),
+                              "--format", "md", "--quiet"],
+                             cwd=ROOT, capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=30)
+        assert cli.returncode == 2
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -991,6 +997,11 @@ def test_partial_frozen_recovery_clears_stop_but_keeps_partial(monkeypatch):
         assert not (run.path / "discovery" / "stopped.json").exists()
         assert hashlib.sha256((run.path / "videos.json").read_bytes()).hexdigest() == before
         assert run.read_json("videos.json")["coverage"]["value"] == "partial"
+        manifest = run.read_json("manifest.json")
+        discover = [item for item in manifest["executions"] if item["stage"] == "discover"]
+        assert discover[-1]["success"] is True
+        assert discover[-1].get("reused_frozen") is True
+        assert final["result"]["status"] == "partial"
 
         failed_old = app.state.task_store.create(run.path.name, "pipeline", query, "partial-blocked")
         app.state.task_store.update(failed_old["task_id"], status="failed")
@@ -1143,5 +1154,99 @@ def test_partial_fetch_result_is_partial_and_retryable(monkeypatch):
         assert final["result"]["status"] == "partial"
         stages = {item["stage"] for item in final["result"]["retryable"]}
         assert "fetch" in stages and "transcribe" in stages
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_discover_cancel_after_result_records_execution_and_stop(monkeypatch):
+    import bili_radar.web.tasks as task_module
+
+    tmp = ROOT / "data" / "_test_w3_discover_cancel_record"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _client(tmp)
+        class FakeClient:
+            stats = {"requests": 1}
+
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def close(self):
+                pass
+
+        def slow_budget_discover(client, options):
+            time.sleep(0.3)
+            return {"query": {"keyword": options.keyword, "source": "keyword"},
+                    "coverage": {"value": "partial", "stop_reason": "budget_exhausted",
+                                 "selected_count": 0},
+                    "videos": []}
+
+        monkeypatch.setattr(task_module, "BiliClient", FakeClient)
+        monkeypatch.setattr(task_module, "discover", slow_budget_discover)
+        task = client.post("/api/runs", json={"mode": "keyword", "keyword": "cancel-discover"}).json()["task"]
+        time.sleep(0.1)
+        client.post(f"/api/tasks/{task['task_id']}/cancel")
+        final = _wait(client, task["task_id"])
+        assert final["status"] == "canceled"
+        run = Run(tmp / "runs" / final["run_id"])
+        manifest = run.read_json("manifest.json")
+        discover = [item for item in manifest["executions"] if item["stage"] == "discover"]
+        assert discover and discover[-1]["success"] is False
+        assert (run.path / "discovery" / "stopped.json").is_file()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_discover_cancel_normal_result_recorded_and_resumable(monkeypatch):
+    import bili_radar.web.tasks as task_module
+
+    tmp = ROOT / "data" / "_test_w3_discover_cancel_normal"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _client(tmp)
+        class FakeClient:
+            stats = {"requests": 1}
+
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def close(self):
+                pass
+
+        def slow_discover(client, options):
+            time.sleep(0.3)
+            return {"query": {"keyword": options.keyword, "source": "keyword"},
+                    "coverage": {"value": "complete", "stop_reason": "natural_end",
+                                 "selected_count": 1},
+                    "videos": [{"bvid": "BV1cancelok1", "rank": 1}]}
+
+        monkeypatch.setattr(task_module, "BiliClient", FakeClient)
+        monkeypatch.setattr(task_module, "discover", slow_discover)
+        monkeypatch.setattr(task_module, "fetch_run", lambda *a, **k: {"count": 1, "material_count": 1})
+        monkeypatch.setattr(task_module, "transcribe_run", lambda *a, **k: {"count": 1, "usable": 1, "results": []})
+        task = client.post("/api/runs", json={"mode": "keyword", "keyword": "cancel-normal"}).json()["task"]
+        time.sleep(0.1)
+        client.post(f"/api/tasks/{task['task_id']}/cancel")
+        final = _wait(client, task["task_id"])
+        assert final["status"] == "canceled"
+        run = Run(tmp / "runs" / final["run_id"])
+        manifest = run.read_json("manifest.json")
+        discover = [item for item in manifest["executions"] if item["stage"] == "discover"]
+        assert discover and discover[-1]["success"] is True
+        assert not (run.path / "discovery" / "stopped.json").exists()
+
+        resumed = client.post(f"/api/tasks/{task['task_id']}/resume")
+        assert resumed.status_code == 200
+        recovered = _wait(client, resumed.json()["task"]["task_id"])
+        assert recovered["status"] == "succeeded"
+        manifest = run.read_json("manifest.json")
+        discover = [item for item in manifest["executions"] if item["stage"] == "discover"]
+        assert discover[-1]["success"] is True and discover[-1].get("reused_frozen") is True
+        cli = subprocess.run([sys.executable, "-m", "bili_radar", "analyze",
+                              "--run-dir", run.path.name, "--runs-dir", str(tmp / "runs"),
+                              "--emit-jobs", "--quiet"],
+                             cwd=ROOT, capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=30)
+        assert cli.returncode == 0, cli.stderr
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

@@ -18,6 +18,7 @@ from ..discover import (DEFAULT_FILTERS, DiscoverOptions, RankingOptions,
 from ..fetch import FetchOptions, fetch_run
 from ..http import ApiError, BiliClient, BudgetExceeded
 from ..limits import StopSignal
+from ..reviews import RUN_ID_RE
 from ..run import Run
 from ..transcribe import TranscribeOptions, transcribe_run
 
@@ -250,7 +251,7 @@ class TaskManager:
             if not 1 <= limit <= 10:
                 raise TaskError("limit 必须在 1–10 之间")
             params = {**params, "rid": rid, "limit": limit}
-        payload = {"mode": mode, "source": mode, **params}
+        payload = {**params, "mode": mode, "source": mode}
         idem = key or hashlib.sha256(_json(payload).encode("utf-8")).hexdigest()
         existing = self.store.get_by_idempotency(idem)
         if existing:
@@ -275,6 +276,8 @@ class TaskManager:
     def new_task(self, run_id: str, task_type: str, params: dict, key: str | None = None) -> dict:
         if task_type not in {"pipeline", "discover", "fetch", "transcribe"}:
             raise TaskError("未知任务类型")
+        if not RUN_ID_RE.match(str(run_id or "")):
+            raise TaskError("非法运行 ID")
         if self.in_flight:
             raise TaskError("已有任务在执行", "conflict", 409)
         run = Run(self.runs_dir / run_id)

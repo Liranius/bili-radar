@@ -90,15 +90,23 @@ async function createTask() {
 
 async function cancelTask() {
   if (!task.value) return
-  task.value = await api<TaskSummary>(`/api/tasks/${task.value.task_id}/cancel`, { method: 'POST' })
-  closeSource()
-  await load()
+  try {
+    task.value = await api<TaskSummary>(`/api/tasks/${task.value.task_id}/cancel`, { method: 'POST' })
+    closeSource()
+    await load()
+  } catch (e) {
+    formError.value = e instanceof Error ? e.message : String(e)
+  }
 }
 
 async function resumeTask() {
   if (!task.value) return
-  const result = await api<{ task: TaskSummary }>(`/api/tasks/${task.value.task_id}/resume`, { method: 'POST' })
-  await watchTask(result.task.task_id)
+  try {
+    const result = await api<{ task: TaskSummary }>(`/api/tasks/${task.value.task_id}/resume`, { method: 'POST' })
+    await watchTask(result.task.task_id)
+  } catch (e) {
+    formError.value = e instanceof Error ? e.message : String(e)
+  }
 }
 
 const phaseLabel: Record<string, string> = {

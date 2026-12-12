@@ -202,6 +202,7 @@ class TaskManager:
         self.stub = stub
         self.pipeline = pipeline
         self.cancelled: set[str] = set()
+        self.in_flight: set[str] = set()
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="bili-task")
         for task in store.active():
             if task["status"] == "queued":
@@ -249,7 +250,7 @@ class TaskManager:
         existing = self.store.get_by_idempotency(idem)
         if existing:
             return existing
-        if any(item["type"] in HEAVY for item in self.store.active()):
+        if self.in_flight or any(item["type"] in HEAVY for item in self.store.active()):
             raise TaskError("已有重型任务在执行", "conflict", 409)
         label = str(params.get("keyword") or ("排行榜" if mode == "ranking" else "研究"))
         run = Run.create(self.runs_dir, label, payload)
@@ -264,6 +265,8 @@ class TaskManager:
     def new_task(self, run_id: str, task_type: str, params: dict, key: str | None = None) -> dict:
         if task_type not in {"pipeline", "discover", "fetch", "transcribe"}:
             raise TaskError("未知任务类型")
+        if self.in_flight:
+            raise TaskError("已有任务在执行", "conflict", 409)
         run = Run(self.runs_dir / run_id)
         if not (run.path / "manifest.json").exists():
             raise TaskError("运行不存在", "not_found", 404)
@@ -279,6 +282,11 @@ class TaskManager:
             raise TaskError("任务不存在", "not_found", 404)
         if old["status"] not in {"failed", "canceled", "interrupted"}:
             raise TaskError("只有失败/取消/中断任务可恢复", "conflict", 409)
+        deadline = time.time() + 3
+        while self.in_flight and time.time() < deadline:
+            time.sleep(0.02)
+        if self.in_flight:
+            raise TaskError("旧任务仍在收尾，请稍后恢复", "conflict", 409)
         idem = key or hashlib.sha256(_json({"resume": task_id, "at": time.time()}).encode("utf-8")).hexdigest()
         task = self.store.create(old["run_id"], old["type"], old["params"], idem)
         self.executor.submit(self._run, task["task_id"])
@@ -289,6 +297,13 @@ class TaskManager:
         return self.store.cancel(task_id)
 
     def _run(self, task_id: str) -> None:
+        self.in_flight.add(task_id)
+        try:
+            self._execute(task_id)
+        finally:
+            self.in_flight.discard(task_id)
+
+    def _execute(self, task_id: str) -> None:
         task = self.store.get(task_id)
         if not task or task["status"] == "canceled":
             return

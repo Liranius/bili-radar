@@ -120,7 +120,8 @@ bili-radar metrics --run-dir <run_dir> --gui-dir data/gui
 - `bili-radar metrics` CLI 与 API 均验证 4/5；
 - P2-2：`Range: bytes=-100` 返回末尾 100 字节，`Content-Range` 与长度精确；
 - P2-1：`denominator_detail=5`、`numerator_detail=4`，rank4 在分母、不在分子。
-- M4 导入：`10` 条语言分类、`5` 条质量复核；A8-L `4/5=80%`，`L=4/M=1/N=5/U=0`。
+- M4 导入：`10` 条语言分类、`5` 条质量复核；A8-L `4/5=80%`，`L=4/M=1/N=5/U=0`；
+- 空 overlay 独立复验：导入后分母明细为 rank 3/4/5/7/8，分子明细 3/5/7/8；rank8 5 clips、2 corrections、basis 非空；第二次导入 `skipped=15`。
 逐字抽听记录仅供本地复核。
 - CLI/API 一致性：`bili-radar metrics` 与 `/api/runs/<id>/metrics/a8l` 均为 `4/5 pass`。
 - Playwright：复核中心、质量复核、rank8（含第 347 段尾部校订定位）、音频/文稿定位、路由切换、报告 A8-L；

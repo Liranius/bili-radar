@@ -9,6 +9,10 @@ const shots = path.resolve('..', 'docs', 'screenshots', 'w3')
 
 const browser = await chromium.launch({ executablePath: chrome, headless: true })
 const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
+const sseRequests = []
+page.on('request', (request) => {
+  if (request.url().includes('/events')) sseRequests.push(request.url())
+})
 try {
   await page.goto(`${base}/?token=${encodeURIComponent(token)}`, { waitUntil: 'networkidle' })
   await page.waitForSelector('text=新建研究')
@@ -16,6 +20,7 @@ try {
   await page.getByRole('button', { name: '开始研究' }).click()
   await page.waitForSelector('text=当前任务')
   await page.waitForSelector('text=succeeded', { timeout: 15000 })
+  if (!sseRequests.length) throw new Error('task SSE event stream was not opened')
   await page.screenshot({ path: path.join(shots, 'task-succeeded.png'), fullPage: true })
 
   // 刷新后从 localStorage 恢复当前任务

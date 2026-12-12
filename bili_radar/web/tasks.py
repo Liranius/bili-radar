@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from contextlib import contextmanager
 import threading
 import time
 import uuid
@@ -76,10 +77,14 @@ class TaskStore:
                          "WHERE status='running'", (_now(),))
             conn.commit()
 
+    @contextmanager
     def _connect(self):
         conn = sqlite3.connect(self.path, timeout=30)
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            yield conn
+        finally:
+            conn.close()
 
     def _row(self, task_id: str) -> dict | None:
         with self._connect() as conn:

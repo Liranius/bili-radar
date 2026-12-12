@@ -254,6 +254,8 @@ def _run_phase0(args: argparse.Namespace) -> int:
         run.record_stage("discover", coverage=discovery["coverage"]["value"],
                          stop_reason=discovery["coverage"]["stop_reason"],
                          candidates=discovery["coverage"]["candidate_count"],
+                         returned=discovery["coverage"].get("returned"),
+                         selected=discovery["coverage"].get("selected_count"),
                          requests=client.stats["requests"])
 
         reason = discovery["coverage"]["stop_reason"]
@@ -423,6 +425,8 @@ def _run_discover(args: argparse.Namespace) -> int:
         run.record_stage("discover", coverage=discovery["coverage"]["value"],
                          stop_reason=discovery["coverage"]["stop_reason"],
                          candidates=discovery["coverage"]["candidate_count"],
+                         returned=discovery["coverage"].get("returned"),
+                         selected=discovery["coverage"].get("selected_count"),
                          requests=client.stats["requests"])
         _print_summary(run, discovery, _budget(client, started, args))
         if discovery["coverage"]["stop_reason"] in ("blocked", "budget_exhausted"):

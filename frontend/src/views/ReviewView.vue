@@ -50,7 +50,12 @@ const pageDurations = computed(() => {
 const savedLanguage = computed(() => language.value)
 const canQuality = computed(() => {
   const classification = savedLanguage.value?.classification
-  return Boolean(detail.value && savedLanguage.value && ['L', 'M'].includes(classification))
+  return Boolean(detail.value && savedLanguage.value && ['L', 'M'].includes(classification)
+    && Number(savedLanguage.value.page || 1) === Number(audioPage.value))
+})
+const qualitySegments = computed(() => {
+  const page = Number(savedLanguage.value?.page || 1)
+  return segments.value.filter((segment: any) => Number(segment.page || 1) === page)
 })
 
 function pageDuration(page: number): number {
@@ -59,10 +64,19 @@ function pageDuration(page: number): number {
 
 function setPage(page: number, resetWindows = true) {
   const target = Math.max(1, Number(page) || 1)
+  if (target === audioPage.value && form.value.page === target) return
   audioPage.value = target
   form.value.page = target
-  if (resetWindows && (!savedLanguage.value || Number(savedLanguage.value.page || 1) !== target)) {
+  if (!resetWindows) return
+  if (savedLanguage.value && Number(savedLanguage.value.page || 1) === target) {
+    form.value.windows = savedLanguage.value.windows?.length
+      ? JSON.parse(JSON.stringify(savedLanguage.value.windows)) : defaultWindows(pageDuration(target))
+    form.value.spanStart = Number(savedLanguage.value.language_span?.[0] ?? 0)
+    form.value.spanEnd = Number(savedLanguage.value.language_span?.[1] ?? Math.round(pageDuration(target)))
+  } else {
     form.value.windows = defaultWindows(pageDuration(target))
+    form.value.spanStart = 0
+    form.value.spanEnd = Math.round(pageDuration(target))
   }
 }
 const classificationLabel: Record<string, string> = { L: '语言为主', M: '语言+非语言', N: '非语言', U: '待确认' }
@@ -206,10 +220,11 @@ async function saveQuality() {
   message.value = ''
   try {
     const revision = Number(rows.value.find((item: any) => item.bvid === targetBvid)?.quality?.revision || 0)
+    const languagePage = Number(savedLanguage.value?.page || form.value.page)
     const payload = {
-      classification: form.value.classification,
+      classification: savedLanguage.value?.classification,
       status: form.value.status,
-      page: form.value.page,
+      page: languagePage,
       basis: form.value.qualityBasis,
       clips: form.value.clips,
       corrections: form.value.corrections.filter((item: any) => item.corrected || item.asr),
@@ -253,6 +268,7 @@ function applyPending() {
 function seek(page: number, start: number) {
   const target = Math.max(1, Number(page) || 1)
   if (!audioPages.value.some((item: any) => Number(item.page) === target)) return
+  if (activeTab.value === 'quality' && Number(savedLanguage.value?.page || 1) !== target) return
   setPage(target)
   pendingSeek.value = Math.max(0, Number(start) || 0)
   nextTick(() => {
@@ -269,7 +285,13 @@ function isActive(segment: any) {
 }
 
 function choose(name: string) {
-  if (name === 'quality' && !canQuality.value) return
+  if (name === 'quality') {
+    if (!savedLanguage.value || !['L', 'M'].includes(savedLanguage.value.classification)) return
+    setPage(Number(savedLanguage.value.page || 1), false)
+    audioPage.value = Number(savedLanguage.value.page || 1)
+    form.value.page = Number(savedLanguage.value.page || 1)
+    if (!canQuality.value) return
+  }
   activeTab.value = name as 'language' | 'quality'
 }
 
@@ -401,7 +423,7 @@ watch(() => [route.params.runId, route.params.bvid], async () => {
             <div class="field"><label>质量判断依据</label><textarea v-model="form.qualityBasis" rows="2"></textarea></div>
             <div class="field"><label>文稿时间戳（点击定位音频）</label>
               <div class="transcript-picker">
-                <button v-for="(seg, i) in segments" :key="i" class="transcript-pick" :class="{ active: isActive(seg) }" @click="seek(Number(seg.page || 1), Number(seg.start))">
+                <button v-for="(seg, i) in qualitySegments" :key="i" class="transcript-pick" :class="{ active: isActive(seg) }" @click="seek(Number(seg.page || 1), Number(seg.start))">
                   <span>P{{ seg.page || 1 }} · {{ seg.start }}–{{ seg.end }}s</span><span>{{ seg.text }}</span>
                 </button>
               </div>

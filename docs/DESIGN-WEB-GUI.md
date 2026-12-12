@@ -515,12 +515,11 @@ curation_index(run_id, bvid, status, updated_at)
   - `status`: `not_applicable|unreviewed|in_progress|sample_insufficient|pass|fail|stale`
   - `numerator`, `denominator`, `ratio`, `minimum_n`, `target`
   - `counts`: L/N/M/U
-  - `excluded`: N/U/待复核
   - `included`: 旧字段，分子明细（兼容保留）
-- `excluded`: 旧字段，未计入分子的明细（兼容保留）
-- `denominator_detail`: 进入分母的全部 L/M 样本
-- `numerator_detail`: 同时满足 A8 与质量门禁的分子样本
-- `excluded_detail`: 未进入分子的原因明细（含 N/U、A8 未达标、质量未通过）
+  - `excluded`: 旧字段，未计入分子的全部明细（兼容保留）
+  - `denominator_detail`: 进入分母的全部 L/M 样本
+  - `numerator_detail`: 满足正式 A8、质量门禁及复核有效性的分子样本
+  - `excluded_detail`: 未进入分子的样本及具体原因（含 N/U、A8 未达标、质量未通过）
   - `reasons`: 未达标/待复核原因
 - 非排行榜运行：`status=not_applicable`，不显示为失败。
 

@@ -31,6 +31,26 @@ class ReviewConflict(RuntimeError):
     pass
 
 
+def parse_page(value, default: int = 1) -> int:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        raise ReviewError("分 P 必须为正整数")
+    if isinstance(value, int):
+        page = value
+    elif isinstance(value, float):
+        if not value.is_integer():
+            raise ReviewError("分 P 必须为正整数")
+        page = int(value)
+    elif isinstance(value, str) and re.fullmatch(r"\d+", value.strip()):
+        page = int(value.strip())
+    else:
+        raise ReviewError("分 P 必须为正整数")
+    if page < 1:
+        raise ReviewError("分 P 必须为正整数")
+    return page
+
+
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -96,6 +116,12 @@ class ReviewStore:
             raise ReviewError("复核路径越界") from None
         return path
 
+    def review_path(self, run_id: str, kind: str, bvid: str) -> Path:
+        return self._path(run_id, kind, bvid)
+
+    def events_path(self, run_id: str) -> Path:
+        return self._run_dir(run_id) / "reviews" / "events.jsonl"
+
     def _load(self, run_id: str, kind: str, bvid: str) -> dict:
         path = self._path(run_id, kind, bvid)
         if not path.exists():
@@ -150,19 +176,24 @@ class ReviewStore:
             if expected_revision is not None and expected_revision != latest_revision:
                 raise ReviewConflict(f"复核已更新（当前 revision={latest_revision}）")
             raw_page = payload.get("page")
-            if raw_page is None:
-                page = 1
+            if kind == "transcript":
+                language = self.latest(run_id, "language", bvid)
+                if not language or language.get("classification") not in {"L", "M"}:
+                    raise ReviewError("质量复核必须先保存有效 L/M 语言分类")
+                language_page = parse_page(language.get("page"))
+                if raw_page is not None and parse_page(raw_page) != language_page:
+                    raise ReviewError("质量复核分 P 与语言分类不一致")
+                page = language_page
             else:
-                try:
-                    page = int(raw_page)
-                except (TypeError, ValueError):
-                    raise ReviewError("分 P 必须为正整数") from None
-                if page < 1:
-                    raise ReviewError("分 P 必须为正整数")
+                page = parse_page(raw_page)
             record = dict(payload)
             record.update({"run_id": run_id, "bvid": bvid, "kind": kind,
                            "page": page, "reviewer": str(payload.get("reviewer") or "local-user"),
                            "reviewed_at": now_iso(), "revision": latest_revision + 1})
+            if kind == "transcript":
+                language = self.latest(run_id, "language", bvid)
+                record["classification"] = language["classification"]
+                record["language_revision"] = int(language.get("revision") or 0)
             current_fingerprints = self._fingerprints(run_path, bvid, page)
             record["fingerprints"] = ({**current_fingerprints, **(fingerprints or {})}
                                       if fingerprints is not None else current_fingerprints)
@@ -206,11 +237,8 @@ class ReviewStore:
         raw = item.get("page")
         if raw is None:
             return top_page
-        try:
-            page = int(raw)
-        except (TypeError, ValueError):
-            raise ReviewError("子记录分 P 必须为正整数") from None
-        if page < 1 or (pages and page not in pages):
+        page = parse_page(raw)
+        if pages and page not in pages:
             raise ReviewError("子记录分 P 不存在")
         if page != top_page:
             raise ReviewError("子记录分 P 与顶层分 P 不一致")

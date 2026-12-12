@@ -45,7 +45,13 @@ def compute(run: Run, store: ReviewStore, videos: list[dict]) -> dict:
         else:
             unreviewed += 1
         counts[classification] += 1
-        quality_applies = bool(quality and str(quality.get("classification") or "") == classification)
+        quality_applies = bool(
+            quality
+            and str(quality.get("classification") or "") == classification
+            and language
+            and int(quality.get("page") or 1) == int(language.get("page") or 1)
+            and int(quality.get("language_revision") or 0) == int(language.get("revision") or 0)
+        )
         quality_status = str((quality or {}).get("status") or "pending") if quality_applies else "pending"
         if not quality_applies:
             quality_stale = False

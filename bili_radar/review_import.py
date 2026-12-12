@@ -6,7 +6,7 @@ import json
 import re
 from pathlib import Path
 
-from .reviews import ReviewStore
+from .reviews import ReviewStore, parse_page
 from .run import Run
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -69,7 +69,7 @@ def _quality_payload(record: dict, review_record: dict, corrections_source: list
         try:
             clips.append({
                 "id": str(item.get("id") or ""),
-                "page": int(item.get("page") or 1),
+                "page": parse_page(item.get("page"), 1),
                 "start_s": float(item.get("start_s")),
                 "end_s": float(item.get("end_s")),
                 "result": str(item.get("result") or ""),
@@ -84,7 +84,7 @@ def _quality_payload(record: dict, review_record: dict, corrections_source: list
         match = re.search(r"(?:其实是|原话是)[“\"]([^”\"]+)[”\"]", note)
         corrected = match.group(1) if match else note
         corrections.append({
-            "page": int(item.get("page") or 1),
+            "page": parse_page(item.get("page"), 1),
             "start_s": float(item.get("segment_start_s") or 0),
             "end_s": float(item.get("segment_end_s") or 0),
             "asr": str(item.get("asr_segment") or ""),
@@ -155,10 +155,26 @@ def import_m4(run: Run, store: ReviewStore,
             store.validate_payload("transcript", payload, run.path, bvid)
             plan.append(("transcript", bvid, payload, quality_fingerprints or None))
 
+    targets = [store.review_path(run.path.name, kind, bvid) for kind, bvid, _, _ in plan]
+    events_path = store.events_path(run.path.name)
+    backups = {path: (path.read_bytes() if path.exists() else None)
+               for path in [*targets, events_path]}
     imported = {"language": 0, "quality": 0, "skipped": 0}
-    for kind, bvid, payload, fingerprints in plan:
-        store.append(run.path.name, run.path, kind, bvid, payload, fingerprints=fingerprints)
-        imported["language" if kind == "language" else "quality"] += 1
+    try:
+        for kind, bvid, payload, fingerprints in plan:
+            store.append(run.path.name, run.path, kind, bvid, payload, fingerprints=fingerprints)
+            imported["language" if kind == "language" else "quality"] += 1
+    except Exception:
+        for path, content in backups.items():
+            if content is None:
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+        raise
     language_total = len(a8l.get("records") or [])
     quality_total = sum(1 for record in a8l.get("records") or []
                         if record.get("classification") in {"L", "M"})

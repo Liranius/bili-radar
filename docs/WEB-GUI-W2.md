@@ -88,7 +88,7 @@ bili-radar metrics --run-dir <run_dir> --gui-dir data/gui
 - W2 API：文稿/证据/音频 Range、复核写入/CAS、M4 导入、A8-L、指纹 stale；
 - Playwright：复核中心、质量复核、rank8 校订、音频/文稿定位、路由切换；
 - 源运行哈希前后一致；
-- 全量 pytest：**274 passed, 1 skipped**（W2 实现时点）；
+- 全量 pytest：**279 passed, 1 skipped**（W2 实现时点）；
 - 唯一 skip：Windows 单文件符号链接权限限制。
 
 工作台归档截图仅保存在本机。
@@ -98,7 +98,7 @@ bili-radar metrics --run-dir <run_dir> --gui-dir data/gui
 - P1-1：按 `page` 选择音频源；文稿/证据/claims 锚点统一 `page+time`；无锚点证据不跳转；rank8 全量 350 段可定位；复核表单默认窗口按当前分 P 时长生成，语言/质量保存 page 与试听一致；
 - P1-2：ReviewView 详情请求序号保护 + `loadedRunId/loadedBvid` 保存目标校验；延迟/乱序响应丢弃；切换视频重置到语言分类，未分类/N/U 不展示质量文稿；
 - P1-3：归档 `clip_reviews` 全量导入；原始分类/质量结论与正式 A8、分母、分子双向校验；整批预校验通过后才写入，失败不留下部分记录；
-- P1-4：服务端严格校验顶层/子记录分 P、时间范围、语言区间、校订 ASR 与文稿段一致性、clips 判定；非法记录不改变 revision/A8-L；切换视频重置语言阶段，未分类/N/U 不展示质量 ASR；
+- P1-4：服务端严格校验顶层/子记录分 P、时间范围、语言区间、校订 ASR 与文稿段一致性、clips 判定；质量复核必须基于当前已保存 L/M 分类及同一分 P；非法记录不改变 revision/A8-L；分类变更使旧质量失效，不在恢复分类后自动计入分子；
 - P2-1：A8-L 增加 `denominator_detail` / `numerator_detail` / `excluded_detail`，rank4 在分母明细、不在分子明细；`included` 保留分子明细兼容语义，`excluded` 为非分子明细；
 - P2-2：`Range: bytes=-N` 返回文件末尾 N 字节。
 
@@ -120,7 +120,14 @@ bili-radar metrics --run-dir <run_dir> --gui-dir data/gui
   - `test_invalid_child_pages_do_not_change_a8l`
   - `test_import_rejects_bad_clip_atomically`
   - `test_import_rejects_bidirectional_conflicts`
+  - `test_non_integer_pages_rejected`
+  - `test_language_change_invalidates_old_quality`
+  - `test_quality_requires_current_language_stage_and_page`
+  - `test_import_rolls_back_mid_write_failure`
 - `bili-radar metrics` CLI 与 API 均验证 4/5；
+- P1-1 不等长分 P：P2 默认窗口按 220 秒生成，语言区间/质量校订 page=2；P1/P2 往返恢复各自记录；
+- P1-2 非整数/非法页码：顶层与子记录 1.5/0/999 均 400，不改变 A8-L / revision / events；
+- P1-3 写入失败：模拟第 3 条写入异常，回滚新文件与 events，保留导入前记录，故障解除后重试成功；
 - P2-2：`Range: bytes=-100` 返回末尾 100 字节，`Content-Range` 与长度精确；
 - P2-1：`denominator_detail=5`、`numerator_detail=4`，rank4 在分母、不在分子。
 - M4 导入：`10` 条语言分类、`5` 条质量复核；A8-L `4/5=80%`，`L=4/M=1/N=5/U=0`；
@@ -132,7 +139,7 @@ bili-radar metrics --run-dir <run_dir> --gui-dir data/gui
 - Playwright 专项：
   - `w2-audio.mjs`：P1/P2 来源、弹幕 `time_s`、无锚点证据不跳转；
   - `w2-race.mjs`：延迟 rank3 后切回 rank8，标题/音频/PUT 目标一致。
-- 全套 pytest：**274 passed, 1 skipped**；
+- 全套 pytest：**279 passed, 1 skipped**；
 - 两份真实运行副本 357 个文件：API 文稿/证据/音频/A8-L/复核访问前后哈希与 mtime 一致；
 - 三份 M4/AI/旧归档源数据未被 overlay 写入。
 

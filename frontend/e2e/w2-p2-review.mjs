@@ -33,7 +33,7 @@ function writeFixture() {
   fs.writeFileSync(path.join(runDir, 'videos.json'), JSON.stringify({
     query: { source: 'keyword', keyword: 'P2测试' },
     coverage: { value: 'complete', candidate_count: 1, selected_count: 1 },
-    videos: [{ bvid, rank: 1, title: 'P1/P2 复核保存测试', author: 'test', duration_s: 600,
+    videos: [{ bvid, rank: 1, title: 'P1/P2 复核保存测试', author: 'test', duration_s: 572,
                play: 0, like: 0, pubdate_iso: '2026-12-12', url: '', partition: '' }],
   }, null, 2))
   fs.writeFileSync(path.join(runDir, 'manifest.json'), JSON.stringify({
@@ -42,7 +42,7 @@ function writeFixture() {
   }, null, 2))
   fs.writeFileSync(path.join(runDir, 'transcripts', `${bvid}.json`), JSON.stringify({
     bvid, source: 'asr', status: 'ok',
-    pages: [{ page: 1, duration_s: 300 }, { page: 2, duration_s: 300 }],
+    pages: [{ page: 1, duration_s: 352 }, { page: 2, duration_s: 220 }],
     segments: [
       { page: 1, start: 1, end: 3, text: 'P1 秒' },
       { page: 2, start: 12, end: 15, text: 'P2 十二秒台词' },
@@ -65,7 +65,8 @@ try {
   // 选 P2 后，默认抽听窗口必须按 P2 的 300 秒生成
   await page.getByRole('button', { name: 'P2' }).click()
   const windows = await page.locator('.window-row input').evaluateAll((nodes) => nodes.map((n) => Number(n.value)))
-  if (!windows.length || Math.max(...windows) > 300.01) throw new Error(`P2 windows invalid: ${windows}`)
+  if (!windows.length || Math.max(...windows) > 220.01) throw new Error(`P2 windows invalid: ${windows}`)
+  if (JSON.stringify(windows) !== JSON.stringify([0, 30, 88, 132, 190, 220])) throw new Error(`P2 window values invalid: ${windows}`)
   await page.getByRole('button', { name: /L · 语言为主/ }).click()
   await page.locator('textarea').first().fill('P2 听辨依据')
   const languagePut = page.waitForRequest((r) => r.method() === 'PUT' && r.url().includes('/reviews/language/'))

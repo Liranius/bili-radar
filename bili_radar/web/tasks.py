@@ -193,19 +193,30 @@ class TaskStore:
     def reap_stale(self, exclude_worker: str = "") -> list[str]:
         cutoff = time.time() - HEARTBEAT_TIMEOUT
         with self.lock, self._connect() as conn:
-            rows = conn.execute("""SELECT task_id FROM tasks
-                                   WHERE status IN ('running','canceling')
-                                   AND heartbeat_epoch<=?
-                                   AND (?='' OR worker_id<>?)""",
-                                (cutoff, exclude_worker, exclude_worker)).fetchall()
-            ids = [row["task_id"] for row in rows]
-            if ids:
-                conn.execute("""UPDATE tasks SET status='interrupted',
-                                phase='interrupted', ended_at=?, worker_id=''
-                                WHERE task_id IN ({})""".format(",".join("?" * len(ids))),
-                             (_now(), *ids))
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                rows = conn.execute("""SELECT task_id FROM tasks
+                                       WHERE status IN ('running','canceling')
+                                       AND heartbeat_epoch<=?
+                                       AND (?='' OR worker_id<>?)""",
+                                    (cutoff, exclude_worker, exclude_worker)).fetchall()
+                ids: list[str] = []
+                for row in rows:
+                    cursor = conn.execute("""UPDATE tasks SET status='interrupted',
+                                            phase='interrupted', ended_at=?, worker_id=''
+                                            WHERE task_id=?
+                                            AND status IN ('running','canceling')
+                                            AND heartbeat_epoch<=?
+                                            AND (?='' OR worker_id<>?)""",
+                                         (_now(), row["task_id"], cutoff,
+                                          exclude_worker, exclude_worker))
+                    if cursor.rowcount == 1:
+                        ids.append(row["task_id"])
                 conn.commit()
-            return ids
+                return ids
+            except Exception:
+                conn.rollback()
+                raise
 
     def finish(self, task_id: str, status: str, phase: str, *, result: dict | None = None,
                error: str = "", worker_id: str = "") -> bool:
@@ -580,9 +591,9 @@ class TaskManager:
         phase = "discover" if task["type"] == "pipeline" else task["type"]
         if not self.store.start(task_id, phase, self.worker_id):
             return
-        self._consume_legacy_pending(Run(self.runs_dir / task["run_id"]), task_id)
-        self._event(task_id, "started", {"status": "running", "phase": phase})
         try:
+            self._consume_legacy_pending(Run(self.runs_dir / task["run_id"]), task_id)
+            self._event(task_id, "started", {"status": "running", "phase": phase})
             if task_id in self.cancelled:
                 raise TaskCanceled()
             if self.stub:

@@ -1202,7 +1202,31 @@ def test_discover_cancel_after_result_records_execution_and_stop(monkeypatch):
         manifest = run.read_json("manifest.json")
         discover = [item for item in manifest["executions"] if item["stage"] == "discover"]
         assert discover and discover[-1]["success"] is False
-        assert (run.path / "discovery" / "stopped.json").is_file()
+        stopped = run.read_json("discovery/stopped.json")
+        assert stopped["reason"] == "budget_exhausted"
+        for command in (["report", "--format", "md"], ["analyze", "--emit-jobs"]):
+            cli = subprocess.run([sys.executable, "-m", "bili_radar", *command,
+                                  "--run-dir", run.path.name, "--runs-dir", str(tmp / "runs"),
+                                  "--quiet"],
+                                 cwd=ROOT, capture_output=True, text=True,
+                                 encoding="utf-8", errors="replace", timeout=30)
+            assert cli.returncode == 2
+        assert not (run.path / "report.md").exists()
+        assert not list((run.path / "analysis" / "jobs").glob("*.final.md"))
+
+        def good_discover(client, options):
+            return {"query": {"keyword": options.keyword, "source": "keyword"},
+                    "coverage": {"value": "complete", "stop_reason": "natural_end",
+                                 "selected_count": 1},
+                    "videos": [{"bvid": "BV1624BD3A64", "rank": 1}]}
+
+        monkeypatch.setattr(task_module, "discover", good_discover)
+        monkeypatch.setattr(task_module, "fetch_run", lambda *a, **k: {"count": 1, "material_count": 1})
+        monkeypatch.setattr(task_module, "transcribe_run", lambda *a, **k: {"count": 1, "usable": 1, "results": []})
+        resumed = client.post(f"/api/tasks/{task['task_id']}/resume")
+        assert resumed.status_code == 200
+        recovered = _wait(client, resumed.json()["task"]["task_id"])
+        assert recovered["status"] == "succeeded"
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -1576,5 +1600,53 @@ def test_page_failed_and_cancel_records_failed_execution(monkeypatch):
         manifest = Run(tmp / "runs" / final["run_id"]).read_json("manifest.json")
         discover = [item for item in manifest["executions"] if item["stage"] == "discover"]
         assert discover and discover[-1]["success"] is False
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_legacy_pending_cleanup_failure_does_not_leave_running(monkeypatch):
+    import bili_radar.web.tasks as task_module
+
+    tmp = ROOT / "data" / "_test_w3_pending_failure_loop"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _client(tmp)
+        run = Run.create(tmp / "runs", "pending-loop", {"mode": "keyword", "keyword": "p"})
+        query = {"mode": "keyword", "source": "keyword", "keyword": "p", "limit": 10}
+        run.write_json("manifest.json", {"run_id": run.path.name, "query": query,
+                                         "stages": {"discover": {"stopped": "budget_exhausted"}}})
+        run.write_json("videos.json", {"query": query,
+                                      "coverage": {"value": "partial", "stop_reason": "budget_exhausted",
+                                                   "selected_count": 1},
+                                      "videos": [{"bvid": "BV1624BD3A64", "rank": 1}]})
+        run.write_json("discovery/stopped.json", {"reason": "budget_exhausted"})
+        class FakeClient:
+            stats = {"requests": 1}
+            def __init__(self, *args, **kwargs):
+                pass
+            def close(self):
+                pass
+        monkeypatch.setattr(task_module, "BiliClient", FakeClient)
+        monkeypatch.setattr(task_module, "fetch_run", lambda *a, **k: {"count": 1, "material_count": 1})
+        monkeypatch.setattr(task_module, "transcribe_run", lambda *a, **k: {"count": 1, "usable": 1, "results": []})
+        old = app.state.task_store.create(run.path.name, "pipeline", query, "pending-loop-old")
+        app.state.task_store.update(old["task_id"], status="failed")
+        original = app.state.tasks._consume_legacy_pending
+        monkeypatch.setattr(app.state.tasks, "_consume_legacy_pending",
+                            lambda *a, **k: (_ for _ in ()).throw(PermissionError("pending locked")))
+        first = client.post(f"/api/tasks/{old['task_id']}/resume")
+        assert first.status_code == 200
+        failed = _wait(client, first.json()["task"]["task_id"])
+        assert failed["status"] == "failed"
+        assert not app.state.tasks.in_flight
+        assert not app.state.task_store.active(run.path.name)
+        assert (run.path / "discovery" / "stopped.json").is_file()
+
+        monkeypatch.setattr(app.state.tasks, "_consume_legacy_pending", original)
+        third = client.post(f"/api/tasks/{old['task_id']}/resume")
+        assert third.status_code == 200
+        recovered = _wait(client, third.json()["task"]["task_id"])
+        assert recovered["status"] == "succeeded"
+        assert not (run.path / "discovery" / "stopped.json").exists()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

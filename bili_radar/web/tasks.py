@@ -325,10 +325,13 @@ class TaskManager:
         while not self._stop.wait(HEARTBEAT_INTERVAL):
             try:
                 self.store.heartbeat(self.worker_id)
-                for task_id in self.store.reap_stale(self.worker_id):
-                    self._handle_reaped_task(task_id)
+                self._reap_stale()
             except Exception:
                 continue
+
+    def _reap_stale(self) -> None:
+        for task_id in self.store.reap_stale(self.worker_id):
+            self._handle_reaped_task(task_id)
 
     def _handle_reaped_task(self, task_id: str) -> None:
         task = self.store.get(task_id)
@@ -428,7 +431,7 @@ class TaskManager:
         return self._coord
 
     def new_run(self, mode: str, params: dict, key: str | None = None) -> dict:
-        self.store.reap_stale(self.worker_id)
+        self._reap_stale()
         mode = str(mode or "")
         if mode not in {"keyword", "ranking"}:
             raise TaskError("mode 必须是 keyword 或 ranking")
@@ -506,7 +509,7 @@ class TaskManager:
         return params
 
     def new_task(self, run_id: str, task_type: str, params: dict, key: str | None = None) -> dict:
-        self.store.reap_stale(self.worker_id)
+        self._reap_stale()
         if task_type not in {"pipeline", "discover", "fetch", "transcribe"}:
             raise TaskError("未知任务类型")
         if not RUN_ID_RE.match(str(run_id or "")):
@@ -533,7 +536,7 @@ class TaskManager:
             return task
 
     def resume(self, task_id: str, key: str | None = None) -> dict:
-        self.store.reap_stale(self.worker_id)
+        self._reap_stale()
         old = self.store.get(task_id)
         if not old:
             raise TaskError("任务不存在", "not_found", 404)

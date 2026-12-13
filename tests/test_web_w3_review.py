@@ -1933,3 +1933,61 @@ def test_real_pending_delete_failures_then_third_recovery(monkeypatch):
         assert not (run.path / "discovery" / "stopped.json").exists()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_finalizing_marker_blocks_cli_before_success(monkeypatch):
+    import threading
+    import bili_radar.web.tasks as task_module
+
+    tmp = ROOT / "data" / "_test_w3_finalizing_gap"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _client(tmp)
+        run = Run.create(tmp / "runs", "finalizing", {"mode": "keyword", "keyword": "p"})
+        query = {"mode": "keyword", "source": "keyword", "keyword": "p", "limit": 10}
+        run.write_json("manifest.json", {"run_id": run.path.name, "query": query,
+                                         "stages": {"discover": {"stopped": "budget_exhausted"}}})
+        run.write_json("videos.json", {"query": query,
+                                      "coverage": {"value": "partial", "stop_reason": "budget_exhausted",
+                                                   "selected_count": 1},
+                                      "videos": [{"bvid": "BV1624BD3A64", "rank": 1}]})
+        run.write_json("discovery/stopped.json", {"reason": "budget_exhausted"})
+        class FakeClient:
+            stats = {"requests": 1}
+            def __init__(self, *args, **kwargs):
+                pass
+            def close(self):
+                pass
+        monkeypatch.setattr(task_module, "BiliClient", FakeClient)
+        monkeypatch.setattr(task_module, "fetch_run", lambda *a, **k: {"count": 1, "material_count": 1})
+        monkeypatch.setattr(task_module, "transcribe_run", lambda *a, **k: {"count": 1, "usable": 1, "results": []})
+        old = app.state.task_store.create(run.path.name, "pipeline", query, "finalizing-old")
+        app.state.task_store.update(old["task_id"], status="failed")
+        entered = threading.Event()
+        release = threading.Event()
+        real_finish = app.state.task_store.finish
+
+        def blocked_finish(*args, **kwargs):
+            if len(args) > 1 and args[1] == "succeeded":
+                entered.set()
+                assert release.wait(timeout=5)
+            return real_finish(*args, **kwargs)
+
+        monkeypatch.setattr(app.state.task_store, "finish", blocked_finish)
+        resumed = client.post(f"/api/tasks/{old['task_id']}/resume")
+        assert resumed.status_code == 200
+        new_id = resumed.json()["task"]["task_id"]
+        assert entered.wait(timeout=5)
+        assert client.get(f"/api/tasks/{new_id}").json()["status"] == "running"
+        assert (run.path / "discovery" / "recovery-finalizing.json").is_file()
+        cli = subprocess.run([sys.executable, "-m", "bili_radar", "report",
+                              "--run-dir", run.path.name, "--runs-dir", str(tmp / "runs"),
+                              "--format", "md", "--quiet"],
+                             cwd=ROOT, capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=30)
+        assert cli.returncode == 2
+        release.set()
+        assert _wait(client, new_id)["status"] == "succeeded"
+        assert not (run.path / "discovery" / "recovery-finalizing.json").exists()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

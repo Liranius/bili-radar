@@ -312,25 +312,34 @@ class TaskManager:
         for task in store.active():
             if task["status"] == "queued":
                 self.executor.submit(self._run, task["task_id"])
-        # 只处理“属于该任务自己”的 pending；运行中的其他任务/进程不得被清理。
+        # 只处理“属于该任务自己”的 pending/finalizing；运行中的其他任务/进程不得被清理。
         for task in store.list(limit=1000):
             if task["status"] not in {"succeeded", "failed", "canceled", "interrupted"}:
                 continue
             run_dir = self.runs_dir / task["run_id"]
             pending = run_dir / "discovery" / "recovery-pending.json"
             stopped = run_dir / "discovery" / "stopped.json"
-            if not pending.is_file():
-                continue
-            try:
-                owner = json.loads(pending.read_text(encoding="utf-8") or "{}")
-            except (OSError, ValueError):
-                continue
-            if str(owner.get("task_id") or "") != task["task_id"]:
-                continue
-            if task["status"] == "succeeded" and not stopped.is_file():
-                pending.unlink(missing_ok=True)
-            elif task["status"] in {"failed", "canceled", "interrupted"}:
-                self._restore_pending(run_dir, task["task_id"])
+            if pending.is_file():
+                try:
+                    owner = json.loads(pending.read_text(encoding="utf-8") or "{}")
+                except (OSError, ValueError):
+                    owner = {}
+                if str(owner.get("task_id") or "") == task["task_id"]:
+                    if task["status"] == "succeeded" and not stopped.is_file():
+                        pending.unlink(missing_ok=True)
+                    elif task["status"] in {"failed", "canceled", "interrupted"}:
+                        self._restore_pending(run_dir, task["task_id"])
+            finalizing = run_dir / "discovery" / "recovery-finalizing.json"
+            if finalizing.is_file():
+                try:
+                    owner = json.loads(finalizing.read_text(encoding="utf-8") or "{}")
+                except (OSError, ValueError):
+                    owner = {}
+                if str(owner.get("task_id") or "") == task["task_id"]:
+                    if task["status"] == "succeeded" and not stopped.is_file():
+                        finalizing.unlink(missing_ok=True)
+                    elif task["status"] in {"failed", "canceled", "interrupted"}:
+                        self._restore_finalizing(run_dir, task["task_id"])
 
     def _heartbeat_loop(self) -> None:
         while not self._stop.wait(HEARTBEAT_INTERVAL):
@@ -349,6 +358,9 @@ class TaskManager:
         if not task or task["status"] != "interrupted":
             return
         run_dir = self.runs_dir / task["run_id"]
+        finalizing = run_dir / "discovery" / "recovery-finalizing.json"
+        if finalizing.is_file():
+            self._restore_finalizing(run_dir, task_id)
         pending = run_dir / "discovery" / "recovery-pending.json"
         if not pending.is_file():
             return
@@ -370,6 +382,16 @@ class TaskManager:
         self._restore_pending(run_dir, task_id)
 
     def _consume_legacy_pending(self, run: Run, current_task_id: str) -> None:
+        finalizing = run.path / "discovery" / "recovery-finalizing.json"
+        if finalizing.is_file():
+            try:
+                fdata = json.loads(finalizing.read_text(encoding="utf-8") or "{}")
+            except (OSError, ValueError):
+                fdata = {}
+            owner_id = str(fdata.get("task_id") or "")
+            owner_task = self.store.get(owner_id) if owner_id else None
+            if owner_id != current_task_id and owner_task and owner_task["status"] in {"failed", "canceled", "interrupted"}:
+                self._restore_finalizing(run.path, owner_id)
         pending = run.path / "discovery" / "recovery-pending.json"
         if not pending.is_file():
             return
@@ -607,13 +629,16 @@ class TaskManager:
             run = Run(self.runs_dir / task["run_id"])
             stop_backup = None
             pending = False
+            finalizing = False
             try:
                 if (run.path / "discovery" / "stopped.json").is_file():
                     self._begin_recovery(run, task_id)
                     pending = True
                 stop_backup = self._clear_stop_marker(run)
-                # 先完成 pending 归档/删除，再提交 succeeded；失败时外部只能看到 failed。
                 if pending:
+                    # 先写收尾保护标记，再删除 pending，最后提交 succeeded。
+                    self._begin_finalizing(run, task_id)
+                    finalizing = True
                     self._end_recovery(run, task_id)
                 finished = self.store.finish(task_id, "succeeded", "done", result=result,
                                              worker_id=self.worker_id)
@@ -624,8 +649,24 @@ class TaskManager:
                         self._begin_recovery(run, task_id)
                     except Exception:
                         pass
+                if finalizing:
+                    try:
+                        self._end_finalizing(run, task_id)
+                    except Exception:
+                        pass
                 raise
             if finished:
+                if finalizing:
+                    try:
+                        self._end_finalizing(run, task_id)
+                    except Exception:
+                        self._restore_stop_marker(run, stop_backup)
+                        self._begin_recovery(run, task_id)
+                        self.store.update(task_id, status="failed", phase="failed",
+                                          error="恢复收尾标记清理失败")
+                        self._event(task_id, "failed", {"status": "failed", "phase": "failed",
+                                                        "error": "恢复收尾标记清理失败"})
+                        return
                 self._event(task_id, "succeeded", {"status": "succeeded", "phase": "done",
                                                    "progress": 1.0, "result": result})
             else:
@@ -633,6 +674,11 @@ class TaskManager:
                 if pending and not (run.path / "discovery" / "recovery-pending.json").is_file():
                     try:
                         self._begin_recovery(run, task_id)
+                    except Exception:
+                        pass
+                if finalizing:
+                    try:
+                        self._end_finalizing(run, task_id)
                     except Exception:
                         pass
                 if self._cancel_requested(task_id):
@@ -695,6 +741,53 @@ class TaskManager:
     @staticmethod
     def _recovery_pending_path(run: Run) -> Path:
         return run.path / "discovery" / "recovery-pending.json"
+
+    @staticmethod
+    def _recovery_finalizing_path(run: Run) -> Path:
+        return run.path / "discovery" / "recovery-finalizing.json"
+
+    def _begin_finalizing(self, run: Run, task_id: str) -> None:
+        pending = self._recovery_pending_path(run)
+        if not pending.is_file():
+            raise RuntimeError("缺少恢复 pending，无法进入收尾")
+        data = json.loads(pending.read_text(encoding="utf-8") or "{}")
+        if str(data.get("task_id") or "") != task_id:
+            raise RuntimeError("恢复标记属于其他任务")
+        self._recovery_finalizing_path(run).write_text(
+            json.dumps(data, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    def _end_finalizing(self, run: Run, task_id: str) -> None:
+        path = self._recovery_finalizing_path(run)
+        if not path.is_file():
+            return
+        data = json.loads(path.read_text(encoding="utf-8") or "{}")
+        if str(data.get("task_id") or "") != task_id:
+            raise RuntimeError("恢复收尾标记属于其他任务")
+        path.unlink(missing_ok=True)
+
+    def _restore_finalizing(self, run_dir: Path, task_id: str) -> None:
+        path = run_dir / "discovery" / "recovery-finalizing.json"
+        if not path.is_file():
+            return
+        try:
+            data = json.loads(path.read_text(encoding="utf-8") or "{}")
+        except (OSError, ValueError):
+            return
+        if str(data.get("task_id") or "") != task_id:
+            return
+        run = Run(run_dir)
+        stopped = run_dir / "discovery" / "stopped.json"
+        stop_data = data.get("stop_data")
+        if not stopped.is_file() and isinstance(stop_data, dict):
+            stopped.parent.mkdir(parents=True, exist_ok=True)
+            stopped.write_text(json.dumps(stop_data, ensure_ascii=False, indent=2) + "\n",
+                               encoding="utf-8")
+        if not stopped.is_file():
+            return
+        manifest = run.read_json("manifest.json", {}) or {}
+        manifest.setdefault("stages", {})["discover"] = data.get("stage_backup") or {}
+        run.write_json("manifest.json", manifest)
+        path.unlink(missing_ok=True)
 
     def _begin_recovery(self, run: Run, task_id: str) -> None:
         stopped = run.path / "discovery" / "stopped.json"

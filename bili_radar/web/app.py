@@ -68,6 +68,16 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
     app.state.task_store = task_store
     app.state.tasks = tasks
 
+    def _public_task(task: dict | None) -> dict | None:
+        if task and task.get("status") == "succeeded":
+            run_dir = runs_dir / str(task.get("run_id") or "")
+            if (run_dir / "discovery" / "recovery-finalizing.json").is_file():
+                task = dict(task)
+                task["status"] = "running"
+                task["phase"] = "finalizing"
+                task["progress"] = min(float(task.get("progress") or 0), 0.99)
+        return task
+
     @app.exception_handler(UnsafeRunPath)
     async def _unsafe_path(request: Request, exc: UnsafeRunPath):
         return JSONResponse({"error": {"code": "unsafe_path", "message": str(exc)}},
@@ -196,7 +206,8 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
 
     @app.get("/api/tasks")
     def list_tasks(limit: int = 50) -> dict:
-        return {"tasks": task_store.list(limit=max(1, min(int(limit), 200)))}
+        return {"tasks": [_public_task(item) for item in
+                          task_store.list(limit=max(1, min(int(limit), 200)))]}
 
     @app.post("/api/tasks")
     def create_task(request: Request, payload: dict = Body(...)) -> dict:
@@ -209,7 +220,7 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
 
     @app.get("/api/tasks/{task_id}")
     def get_task(task_id: str) -> dict:
-        task = task_store.get(task_id)
+        task = _public_task(task_store.get(task_id))
         if not task:
             raise HTTPException(status_code=404, detail="任务不存在")
         return task
@@ -240,7 +251,7 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
                     after = int(event["id"])
                     yield (f"id: {after}\nevent: {event['event']}\n"
                            f"data: {json.dumps(event['data'], ensure_ascii=False)}\n\n")
-                task = task_store.get(task_id)
+                task = _public_task(task_store.get(task_id))
                 if (task and task["status"] in {"succeeded", "failed", "canceled", "interrupted"}
                         and not events):
                     yield (f"event: end\ndata: "

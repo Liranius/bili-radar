@@ -1991,3 +1991,46 @@ def test_finalizing_marker_blocks_cli_before_success(monkeypatch):
         assert not (run.path / "discovery" / "recovery-finalizing.json").exists()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_startup_survives_busy_finalizing_file(monkeypatch):
+    from bili_radar.web.app import create_app as make_app
+    from bili_radar.web.tasks import TaskStore
+
+    tmp = ROOT / "data" / "_test_w3_finalizing_busy"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        run = Run.create(tmp / "runs", "busy", {"mode": "keyword", "keyword": "p"})
+        query = {"mode": "keyword", "source": "keyword", "keyword": "p", "limit": 10}
+        run.write_json("manifest.json", {"run_id": run.path.name, "query": query,
+                                         "stages": {"discover": {"stopped": "budget_exhausted"}}})
+        run.write_json("discovery/stopped.json", {"reason": "budget_exhausted"})
+        store = TaskStore(tmp / "state" / "tasks.sqlite")
+        task = store.create(run.path.name, "pipeline", query, "busy-old")
+        store.update(task["task_id"], status="failed")
+        finalizing = run.path / "discovery" / "recovery-finalizing.json"
+        finalizing.write_text(json.dumps({"task_id": task["task_id"],
+                                          "stop_data": {"reason": "budget_exhausted"},
+                                          "stage_backup": {"stopped": "budget_exhausted"}}),
+                              encoding="utf-8")
+        real_unlink = Path.unlink
+        def busy_unlink(self, *args, **kwargs):
+            if self.name == "recovery-finalizing.json":
+                raise PermissionError("file busy")
+            return real_unlink(self, *args, **kwargs)
+        monkeypatch.setattr(Path, "unlink", busy_unlink)
+        app = make_app(runs_dir=tmp / "runs", state_dir=tmp / "state",
+                       gui_dir=tmp / "gui", token="t", test_mode=True)
+        assert finalizing.is_file()
+        cli = subprocess.run([sys.executable, "-m", "bili_radar", "report",
+                              "--run-dir", run.path.name, "--runs-dir", str(tmp / "runs"),
+                              "--format", "md", "--quiet"],
+                             cwd=ROOT, capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=30)
+        assert cli.returncode == 2
+        monkeypatch.setattr(Path, "unlink", real_unlink)
+        make_app(runs_dir=tmp / "runs", state_dir=tmp / "state",
+                 gui_dir=tmp / "gui", token="t", test_mode=True)
+        assert (run.path / "discovery" / "stopped.json").is_file()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

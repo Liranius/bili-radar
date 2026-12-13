@@ -326,9 +326,15 @@ class TaskManager:
                     owner = {}
                 if str(owner.get("task_id") or "") == task["task_id"]:
                     if task["status"] == "succeeded" and not stopped.is_file():
-                        pending.unlink(missing_ok=True)
+                        try:
+                            pending.unlink(missing_ok=True)
+                        except OSError:
+                            pass
                     elif task["status"] in {"failed", "canceled", "interrupted"}:
-                        self._restore_pending(run_dir, task["task_id"])
+                        try:
+                            self._restore_pending(run_dir, task["task_id"])
+                        except OSError:
+                            pass
             finalizing = run_dir / "discovery" / "recovery-finalizing.json"
             if finalizing.is_file():
                 try:
@@ -337,9 +343,15 @@ class TaskManager:
                     owner = {}
                 if str(owner.get("task_id") or "") == task["task_id"]:
                     if task["status"] == "succeeded" and not stopped.is_file():
-                        finalizing.unlink(missing_ok=True)
+                        try:
+                            finalizing.unlink(missing_ok=True)
+                        except OSError:
+                            pass
                     elif task["status"] in {"failed", "canceled", "interrupted"}:
-                        self._restore_finalizing(run_dir, task["task_id"])
+                        try:
+                            self._restore_finalizing(run_dir, task["task_id"])
+                        except OSError:
+                            pass
 
     def _heartbeat_loop(self) -> None:
         while not self._stop.wait(HEARTBEAT_INTERVAL):

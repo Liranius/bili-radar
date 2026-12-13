@@ -42,8 +42,9 @@ def test_w4_agent_report_curation_and_exports():
 
         exports = client.get(f"/api/runs/{run_id}/exports").json()["exports"]
         names = {item["name"] for item in exports}
-        assert "report.md" in names
+        assert {"report.md", "summary.csv", "analysis.jsonl", "acceptance.csv"} <= names
         assert client.get(f"/api/runs/{run_id}/exports/report.md").status_code == 200
+        assert client.get(f"/api/runs/{run_id}/exports/acceptance.csv").status_code == 200
         assert client.get(f"/api/runs/{run_id}/exports/..%2Fsecret").status_code in {404, 400}
 
         bvid = next(iter(body["curation"]), archive_field("m4Video4"))

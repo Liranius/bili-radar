@@ -11,6 +11,7 @@ from bili_radar.web.app import create_app
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "data" / "runs" / archive_field("m4")
+SOURCE_AI = ROOT / "data" / "runs" / archive_field("ai")
 
 
 def _client(tmp: Path):
@@ -56,9 +57,31 @@ def test_w4_agent_report_curation_and_exports():
         assert emitted.status_code == 200, emitted.text
         assert emitted.json()["summary"]["count"] >= 1
         assert client.get(f"/api/runs/{run_id}/agent").json()["jobs"]["count"] >= 1
+        collected = client.post(f"/api/runs/{run_id}/agent/collect")
+        assert collected.status_code == 200, collected.text
+        assert collected.json()["summary"]["accepted"] >= 1
+        assert client.get(f"/api/runs/{run_id}/agent").json()["state"] in {"collected", "partial_rejected"}
 
         generated = client.post(f"/api/runs/{run_id}/report", json={"formats": ["md", "csv"]})
         assert generated.status_code == 200, generated.text
         assert (tmp_path / "runs" / run_id / "report.md").is_file()
+    finally:
+        app.state.tasks.shutdown()
+
+
+def test_w4_ai_run_report_and_agent_open():
+    tmp_path = ROOT / "data" / "_test_w4_ai"
+    shutil.rmtree(tmp_path, ignore_errors=True)
+    shutil.copytree(SOURCE_AI, tmp_path / "runs" / SOURCE_AI.name)
+    app, client = _client(tmp_path)
+    try:
+        run_id = SOURCE_AI.name
+        agent = client.get(f"/api/runs/{run_id}/agent")
+        assert agent.status_code == 200, agent.text
+        assert agent.json()["jobs"]["count"] >= 1
+        report = client.get(f"/api/runs/{run_id}/report")
+        assert report.status_code == 200, report.text
+        assert report.json()["markdown"]
+        assert client.get(f"/api/runs/{run_id}/exports/report.md").status_code == 200
     finally:
         app.state.tasks.shutdown()

@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { api } from '../api'
+import { api, type VideoRow } from '../api'
 
 const route = useRoute()
 const runId = computed(() => String(route.params.runId))
 const agent = ref<any>(null)
+const videos = ref<VideoRow[]>([])
+const exports = ref<Array<{ name: string; bytes: number }>>([])
 const loading = ref(true)
 const busy = ref('')
 const error = ref('')
@@ -15,7 +17,14 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    agent.value = await api<any>(`/api/runs/${runId.value}/agent`)
+    const [status, list, files] = await Promise.all([
+      api<any>(`/api/runs/${runId.value}/agent`),
+      api<{ videos: VideoRow[] }>(`/api/runs/${runId.value}/videos`),
+      api<{ exports: Array<{ name: string; bytes: number }> }>(`/api/runs/${runId.value}/exports`),
+    ])
+    agent.value = status
+    videos.value = list.videos
+    exports.value = files.exports
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -32,6 +41,7 @@ async function post(path: string, body: Record<string, unknown> = {}) {
       method: 'POST', body: JSON.stringify(body),
     })
     if (result.agent) agent.value = result.agent
+    if (path.includes('report')) await load()
     message.value = path.includes('emit') ? '任务书已生成' : path.includes('collect') ? '收集校验完成' : '报告已生成'
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
@@ -110,14 +120,22 @@ watch(() => route.params.runId, load, { immediate: true })
           {{ busy.includes('report') ? '生成中…' : '生成报告' }}
         </button>
         <RouterLink class="btn ghost" :to="`/runs/${runId}/report`">打开报告</RouterLink>
+        <ul>
+          <li v-for="file in exports" :key="file.name">
+            <a :href="`/api/runs/${runId}/exports/${file.name}`">{{ file.name }}</a>
+          </li>
+        </ul>
       </section>
 
       <section class="card">
         <div class="card-head"><h2>选题清单</h2></div>
-        <p class="muted">在报告页面或视频页将候选加入选题。</p>
         <ul>
-          <li v-for="(record, bvid) in agent.curation" :key="bvid">
-            <code>{{ bvid }}</code> {{ record.status }} <span v-if="record.note">{{ record.note }}</span>
+          <li v-for="video in videos" :key="video.bvid">
+            <code>{{ video.bvid }}</code> {{ video.title }}
+            <span v-if="agent.curation[video.bvid]" class="pill">{{ agent.curation[video.bvid].status }}</span>
+            <button class="btn tiny" :disabled="!!busy" @click="curate(video.bvid, 'shortlisted')">采用</button>
+            <button class="btn tiny ghost" :disabled="!!busy" @click="curate(video.bvid, 'hold')">暂存</button>
+            <button class="btn tiny ghost" :disabled="!!busy" @click="curate(video.bvid, 'rejected')">弃用</button>
           </li>
         </ul>
       </section>

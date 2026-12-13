@@ -166,3 +166,37 @@ def test_w4_agent_task_types_run():
             app.state.tasks.shutdown()
     finally:
         shutil.rmtree(tmp_path, ignore_errors=True)
+
+
+def test_w4_partial_rejection_and_retry():
+    tmp_path = ROOT / "data" / "_test_w4_reject"
+    shutil.rmtree(tmp_path, ignore_errors=True)
+    try:
+        shutil.copytree(SOURCE, tmp_path / "runs" / SOURCE.name)
+        app, client = _client(tmp_path)
+        try:
+            run_dir = tmp_path / "runs" / SOURCE.name
+            jobs = sorted((run_dir / "analysis" / "jobs").glob("*.final.md"))
+            bvid = jobs[0].name[:-len(".final.md")]
+            out = run_dir / "analysis" / "out" / f"{bvid}.json"
+            original = out.read_bytes()
+            out.write_text("{}", encoding="utf-8")
+            response = client.post(f"/api/runs/{SOURCE.name}/agent/collect")
+            assert response.status_code == 200, response.text
+            summary = response.json()["summary"]
+            assert summary["accepted"] >= 1
+            assert summary["rejected"] >= 1
+            assert response.json()["agent"]["state"] == "partial_rejected"
+            rejected = client.get(f"/api/runs/{SOURCE.name}/agent/rejected/{bvid}")
+            assert rejected.status_code == 200
+            assert rejected.json()["record"]["issues"]
+
+            out.write_bytes(original)
+            retry = client.post(f"/api/runs/{SOURCE.name}/agent/collect")
+            assert retry.status_code == 200, retry.text
+            assert retry.json()["summary"]["rejected"] == 0
+            assert retry.json()["agent"]["state"] == "collected"
+        finally:
+            app.state.tasks.shutdown()
+    finally:
+        shutil.rmtree(tmp_path, ignore_errors=True)

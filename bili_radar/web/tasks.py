@@ -296,15 +296,25 @@ class TaskManager:
         for task in store.active():
             if task["status"] == "queued":
                 self.executor.submit(self._run, task["task_id"])
-        # 清理上次进程在“已成功但 pending 尚未删除”窗口崩溃留下的临时标记。
+        # 只处理“属于该任务自己”的 pending；运行中的其他任务/进程不得被清理。
         for task in store.list(limit=1000):
             if task["status"] not in {"succeeded", "failed", "canceled", "interrupted"}:
                 continue
             run_dir = self.runs_dir / task["run_id"]
             pending = run_dir / "discovery" / "recovery-pending.json"
             stopped = run_dir / "discovery" / "stopped.json"
-            if pending.is_file() and not stopped.is_file():
+            if not pending.is_file():
+                continue
+            try:
+                owner = json.loads(pending.read_text(encoding="utf-8") or "{}")
+            except (OSError, ValueError):
+                continue
+            if str(owner.get("task_id") or "") != task["task_id"]:
+                continue
+            if task["status"] == "succeeded" and not stopped.is_file():
                 pending.unlink(missing_ok=True)
+            elif task["status"] in {"failed", "canceled", "interrupted"}:
+                self._restore_pending(run_dir, task["task_id"])
 
     def _heartbeat_loop(self) -> None:
         while not self._stop.wait(HEARTBEAT_INTERVAL):
@@ -524,7 +534,7 @@ class TaskManager:
             pending = False
             try:
                 if (run.path / "discovery" / "stopped.json").is_file():
-                    self._begin_recovery(run)
+                    self._begin_recovery(run, task_id)
                     pending = True
                 stop_backup = self._clear_stop_marker(run)
                 finished = self.store.finish(task_id, "succeeded", "done", result=result,
@@ -532,13 +542,17 @@ class TaskManager:
             except Exception:
                 self._restore_stop_marker(run, stop_backup)
                 if pending:
-                    self._end_recovery(run)
+                    try:
+                        self._end_recovery(run, task_id)
+                    except Exception:
+                        pass
                 raise
             if finished:
                 if pending:
                     try:
-                        self._end_recovery(run)
+                        self._end_recovery(run, task_id)
                     except Exception as cleanup_error:  # noqa: BLE001
+                        self._restore_stop_marker(run, stop_backup)
                         self.store.update(task_id, status="failed", phase="failed",
                                           error=f"恢复清理失败：{cleanup_error}")
                         self._event(task_id, "failed", {"status": "failed", "phase": "failed",
@@ -549,7 +563,10 @@ class TaskManager:
             else:
                 self._restore_stop_marker(run, stop_backup)
                 if pending:
-                    self._end_recovery(run)
+                    try:
+                        self._end_recovery(run, task_id)
+                    except Exception:
+                        pass
                 if self._cancel_requested(task_id):
                     self._finish_canceled(task_id, self.task_results.get(task_id))
         except TaskCanceled:
@@ -611,13 +628,56 @@ class TaskManager:
     def _recovery_pending_path(run: Run) -> Path:
         return run.path / "discovery" / "recovery-pending.json"
 
-    def _begin_recovery(self, run: Run) -> None:
+    def _begin_recovery(self, run: Run, task_id: str) -> None:
+        stopped = run.path / "discovery" / "stopped.json"
+        stop_data = None
+        if stopped.is_file():
+            try:
+                stop_data = json.loads(stopped.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                stop_data = None
+        manifest = run.read_json("manifest.json", {}) or {}
+        stage = (manifest.get("stages") or {}).get("discover") or {}
         self._recovery_pending_path(run).write_text(
-            json.dumps({"started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")},
+            json.dumps({"task_id": task_id, "worker_id": self.worker_id,
+                        "run_id": run.path.name,
+                        "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                        "stop_data": stop_data, "stage_backup": stage},
                        ensure_ascii=False) + "\n", encoding="utf-8")
 
-    def _end_recovery(self, run: Run) -> None:
-        self._recovery_pending_path(run).unlink(missing_ok=True)
+    def _end_recovery(self, run: Run, task_id: str) -> None:
+        path = self._recovery_pending_path(run)
+        if not path.is_file():
+            return
+        try:
+            data = json.loads(path.read_text(encoding="utf-8") or "{}")
+        except (OSError, ValueError) as exc:
+            raise RuntimeError("无法确认恢复标记归属") from exc
+        if str(data.get("task_id") or "") != task_id:
+            raise RuntimeError("恢复标记属于其他任务")
+        path.unlink(missing_ok=True)
+
+    def _restore_pending(self, run_dir: Path, task_id: str) -> None:
+        pending = run_dir / "discovery" / "recovery-pending.json"
+        if not pending.is_file():
+            return
+        try:
+            data = json.loads(pending.read_text(encoding="utf-8") or "{}")
+        except (OSError, ValueError):
+            return
+        if str(data.get("task_id") or "") != task_id:
+            return
+        run = Run(run_dir)
+        stopped = run_dir / "discovery" / "stopped.json"
+        stop_data = data.get("stop_data")
+        if not stopped.is_file() and isinstance(stop_data, dict):
+            stopped.parent.mkdir(parents=True, exist_ok=True)
+            stopped.write_text(json.dumps(stop_data, ensure_ascii=False, indent=2) + "\n",
+                               encoding="utf-8")
+        manifest = run.read_json("manifest.json", {}) or {}
+        manifest.setdefault("stages", {})["discover"] = data.get("stage_backup") or {}
+        run.write_json("manifest.json", manifest)
+        pending.unlink(missing_ok=True)
 
     @staticmethod
     def _restore_stop_marker(run: Run, backup: dict | None) -> None:

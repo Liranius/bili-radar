@@ -968,7 +968,7 @@ def test_partial_frozen_recovery_clears_stop_but_keeps_partial(monkeypatch):
         run.write_json("videos.json", {"query": query,
                                       "coverage": {"value": "partial", "stop_reason": "budget_exhausted",
                                                    "selected_count": 1},
-                                      "videos": [{"bvid": "BV1624BD3A64", "rank": 1}]})
+                                      "videos": [{"bvid": "BV1624BD3A64", "rank": 1, "title": "视频样本 D3A64", "author": "样本作者 7eef1", "duration_s": 356}]})
         run.write_json("discovery/stopped.json", {"reason": "budget_exhausted"})
         before = hashlib.sha256((run.path / "videos.json").read_bytes()).hexdigest()
 
@@ -1220,7 +1220,7 @@ def test_discover_cancel_normal_result_recorded_and_resumable(monkeypatch):
             return {"query": {"keyword": options.keyword, "source": "keyword"},
                     "coverage": {"value": "complete", "stop_reason": "natural_end",
                                  "selected_count": 1},
-                    "videos": [{"bvid": "BV1624BD3A64", "rank": 1}]}
+                    "videos": [{"bvid": "BV1624BD3A64", "rank": 1, "title": "视频样本 D3A64", "author": "样本作者 7eef1", "duration_s": 356}]}
 
         monkeypatch.setattr(task_module, "BiliClient", FakeClient)
         monkeypatch.setattr(task_module, "discover", slow_discover)
@@ -1441,19 +1441,22 @@ def _run_cli_analysis(run, tmp):
                                 cwd=ROOT, capture_output=True, text=True,
                                 encoding="utf-8", errors="replace", timeout=30)
         assert result.returncode == 0, result.stderr
-    vector = json.loads((ROOT / "schemas/vectors/valid-comments-only.json").read_text(encoding="utf-8"))
+    vector = json.loads((ROOT / "schemas/vectors/title-only.json").read_text(encoding="utf-8"))
     vector["bvid"] = ANALYSIS_BV
     (run.path / "analysis" / "out").mkdir(parents=True, exist_ok=True)
     (run.path / "analysis" / "out" / f"{ANALYSIS_BV}.json").write_text(
         json.dumps(vector, ensure_ascii=False), encoding="utf-8")
-    for args in (
-        ["analyze", "--run-dir", run.path.name, "--runs-dir", str(tmp / "runs"),
-         "--collect", "--quiet"],
-    ):
-        result = subprocess.run([sys.executable, "-m", "bili_radar", *args],
-                                cwd=ROOT, capture_output=True, text=True,
-                                encoding="utf-8", errors="replace", timeout=30)
-        assert result.returncode == 0, result.stderr
+    jobs = list((run.path / "analysis" / "jobs").glob("*.final.md"))
+    assert len(jobs) == 1
+    collect = subprocess.run([sys.executable, "-m", "bili_radar", "analyze",
+                              "--run-dir", run.path.name, "--runs-dir", str(tmp / "runs"),
+                              "--collect", "--quiet"],
+                             cwd=ROOT, capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=30)
+    assert collect.returncode == 0, collect.stderr
+    assert "通过 1 条" in collect.stdout
+    assert "整份拒绝 0 条" in collect.stdout
+    assert (run.path / "analysis" / f"{ANALYSIS_BV}.json").is_file()
     report = subprocess.run([sys.executable, "-m", "bili_radar", "report",
                              "--run-dir", run.path.name, "--runs-dir", str(tmp / "runs"),
                              "--format", "md", "--quiet"],
@@ -1461,5 +1464,95 @@ def _run_cli_analysis(run, tmp):
                             encoding="utf-8", errors="replace", timeout=30)
     assert report.returncode == 0, report.stderr
     text = (run.path / "report.md").read_text(encoding="utf-8")
-    assert "A6" in text
-    assert "通过" in text
+    a6_lines = [line for line in text.splitlines() if "A6 运行" in line]
+    assert a6_lines, text
+    assert "无法判定" not in a6_lines[0]
+    assert "通过" in a6_lines[0]
+    assert "通过 0 条" not in text
+
+
+def test_pending_for_other_owner_survives_startup():
+    from bili_radar.web.app import create_app as make_app
+
+    tmp = ROOT / "data" / "_test_w3_pending_owner"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        run = Run.create(tmp / "runs", "pending-owner", {"mode": "keyword", "keyword": "p"})
+        run.write_json("manifest.json", {"run_id": run.path.name,
+                                         "stages": {"discover": {"stopped": "budget_exhausted"}}})
+        run.write_json("discovery/stopped.json", {"reason": "budget_exhausted"})
+        pending = run.path / "discovery" / "recovery-pending.json"
+        pending.write_text(json.dumps({"task_id": "not-in-task-db",
+                                       "stop_data": {"reason": "budget_exhausted"},
+                                       "stage_backup": {"stopped": "budget_exhausted"}}),
+                           encoding="utf-8")
+        app = make_app(runs_dir=tmp / "runs", state_dir=tmp / "state",
+                       gui_dir=tmp / "gui", token="t", test_mode=True)
+        assert pending.is_file()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_failed_owner_pending_restores_stop_on_startup():
+    from bili_radar.web.app import create_app as make_app
+    from bili_radar.web.tasks import TaskStore
+
+    tmp = ROOT / "data" / "_test_w3_pending_restore"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        run = Run.create(tmp / "runs", "pending-restore", {"mode": "keyword", "keyword": "p"})
+        query = {"mode": "keyword", "source": "keyword", "keyword": "p", "limit": 10}
+        run.write_json("manifest.json", {"run_id": run.path.name, "query": query,
+                                         "stages": {"discover": {"stopped": "budget_exhausted"}}})
+        store = TaskStore(tmp / "state" / "tasks.sqlite")
+        task = store.create(run.path.name, "pipeline", query, "pending-restore")
+        store.update(task["task_id"], status="failed")
+        pending = run.path / "discovery" / "recovery-pending.json"
+        pending.parent.mkdir(parents=True, exist_ok=True)
+        pending.write_text(json.dumps({"task_id": task["task_id"],
+                                       "stop_data": {"reason": "budget_exhausted"},
+                                       "stage_backup": {"stopped": "budget_exhausted"}}),
+                           encoding="utf-8")
+        make_app(runs_dir=tmp / "runs", state_dir=tmp / "state",
+                 gui_dir=tmp / "gui", token="t", test_mode=True)
+        assert not pending.exists()
+        assert (run.path / "discovery" / "stopped.json").is_file()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_page_failed_and_cancel_records_failed_execution(monkeypatch):
+    import bili_radar.web.tasks as task_module
+
+    tmp = ROOT / "data" / "_test_w3_page_failed_cancel"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _client(tmp)
+        class FakeClient:
+            stats = {"requests": 1}
+
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def close(self):
+                pass
+
+        def failed_discover(client, options):
+            time.sleep(0.3)
+            return {"query": {"keyword": options.keyword, "source": "keyword"},
+                    "coverage": {"value": "partial", "stop_reason": "page_failed",
+                                 "selected_count": 0},
+                    "videos": []}
+
+        monkeypatch.setattr(task_module, "BiliClient", FakeClient)
+        monkeypatch.setattr(task_module, "discover", failed_discover)
+        task = client.post("/api/runs", json={"mode": "keyword", "keyword": "page-failed"}).json()["task"]
+        time.sleep(0.1)
+        client.post(f"/api/tasks/{task['task_id']}/cancel")
+        final = _wait(client, task["task_id"])
+        assert final["status"] == "canceled"
+        manifest = Run(tmp / "runs" / final["run_id"]).read_json("manifest.json")
+        discover = [item for item in manifest["executions"] if item["stage"] == "discover"]
+        assert discover and discover[-1]["success"] is False
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

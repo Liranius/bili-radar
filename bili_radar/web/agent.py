@@ -19,8 +19,14 @@ def job_items(run: Run) -> list[dict]:
     jobs_dir = run.path / "analysis" / "jobs"
     items = []
     for path in sorted(jobs_dir.glob("*.final.md")):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            text = ""
+        lines = [line for line in text.splitlines() if line.startswith("- [E")]
+        chars = sum(len(line.split(" | ", 1)[-1]) for line in lines)
         items.append({"bvid": path.name[:-len(".final.md")],
-                      "chars": path.stat().st_size if path.is_file() else 0})
+                      "evidence": len(lines), "chars": chars})
     return items
 
 

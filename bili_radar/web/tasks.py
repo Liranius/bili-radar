@@ -674,6 +674,9 @@ class TaskManager:
             stopped.parent.mkdir(parents=True, exist_ok=True)
             stopped.write_text(json.dumps(stop_data, ensure_ascii=False, indent=2) + "\n",
                                encoding="utf-8")
+        if not stopped.is_file():
+            # 无停止依据时保留 pending，CLI 继续拒绝，避免失败任务被放行。
+            return
         manifest = run.read_json("manifest.json", {}) or {}
         manifest.setdefault("stages", {})["discover"] = data.get("stage_backup") or {}
         run.write_json("manifest.json", manifest)

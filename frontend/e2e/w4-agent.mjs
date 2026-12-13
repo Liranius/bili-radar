@@ -1,0 +1,41 @@
+import { readFileSync as readPrivateRefs } from 'node:fs';
+const privateRefs = JSON.parse(readPrivateRefs(new URL('../../data/private-acceptance/fixtures.json',import.meta.url),'utf8'));
+import { chromium } from 'playwright-core'
+import fs from 'node:fs'
+import path from 'node:path'
+
+const base = process.env.WEB_BASE || 'http://127.0.0.1:8765'
+const token = process.env.WEB_TOKEN || 'w4test'
+const runId = process.env.W4_RUN || privateRefs.m4
+const chrome = process.env.CHROME_PATH
+  || path.join(process.env.LOCALAPPDATA || '', 'ms-playwright', 'chromium-1255', 'chrome-win64', 'chrome.exe')
+const shots = process.env.SHOTS_DIR || path.resolve('..', 'docs', 'screenshots', 'w4')
+fs.mkdirSync(shots, { recursive: true })
+
+const browser = await chromium.launch({ executablePath: chrome, headless: true })
+const page = await browser.newPage({ viewport: { width: 1440, height: 1050 } })
+const errors = []
+page.on('pageerror', (error) => errors.push(String(error)))
+page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()) })
+
+await page.goto(`${base}/?token=${encodeURIComponent(token)}#/runs/${runId}/agent`, { waitUntil: 'networkidle' })
+await page.waitForSelector('text=任务书、收集与报告', { timeout: 10000 })
+await page.waitForSelector('text=生成任务书')
+await page.screenshot({ path: path.join(shots, 'agent.png'), fullPage: true })
+
+await page.goto(`${base}/?token=${encodeURIComponent(token)}#/runs/${runId}/report`, { waitUntil: 'networkidle' })
+await page.waitForSelector('text=报告', { timeout: 10000 })
+await page.waitForSelector('text=A6', { timeout: 10000 })
+await page.screenshot({ path: path.join(shots, 'report.png'), fullPage: true })
+
+const agent = await page.evaluate(async ({ base, token, runId }) => {
+  const response = await fetch(`${base}/api/runs/${runId}/agent`, { headers: { 'x-bili-radar-token': token } })
+  return response.json()
+}, { base, token, runId })
+
+await browser.close()
+if (errors.length) {
+  console.error(errors.join('\n'))
+  process.exit(1)
+}
+console.log(JSON.stringify({ ok: true, state: agent.state, jobs: agent.jobs.count, outputs: agent.outputs.count }))

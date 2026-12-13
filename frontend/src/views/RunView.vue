@@ -82,6 +82,7 @@ const coverageText = computed(() => {
         </div>
         <div class="actions">
           <RouterLink class="btn ghost" :to="`/runs/${runId}/reviews`">复核中心</RouterLink>
+        <RouterLink class="btn ghost" :to="`/runs/${runId}/agent`">Agent 交接</RouterLink>
           <RouterLink v-if="run.report_valid" class="btn" :to="`/runs/${runId}/report`">查看报告</RouterLink>
           <span v-else-if="run.has_report" class="pill warn">报告过期，等待重新生成</span>
           <button class="btn ghost" @click="load">刷新</button>

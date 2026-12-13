@@ -13,7 +13,8 @@
     "e2e:p2": "node e2e/w2-p2-review.mjs",
     "e2e:stale": "node e2e/w2-stale-quality.mjs",
     "e2e:w3": "node e2e/w3-smoke.mjs",
-    "e2e:w3-resume": "node e2e/w3-resume.mjs"
+    "e2e:w3-resume": "node e2e/w3-resume.mjs",
+    "e2e:w4": "node e2e/w4-agent.mjs"
   },
   "dependencies": {
     "vue": "^3.5.13",

@@ -1,0 +1,64 @@
+from __future__ import annotations
+
+from archive_refs import archive_field
+import json
+import shutil
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from bili_radar.web.app import create_app
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = ROOT / "data" / "runs" / archive_field("m4")
+
+
+def _client(tmp: Path):
+    app = create_app(runs_dir=tmp / "runs", state_dir=tmp / "state",
+                     gui_dir=tmp / "gui", token="w4", test_mode=True)
+    client = TestClient(app, headers={"x-bili-radar-token": "w4"})
+    client.get("/api/session?token=w4")
+    return app, client
+
+
+def test_w4_agent_report_curation_and_exports():
+    tmp_path = ROOT / "data" / "_test_w4_api"
+    shutil.rmtree(tmp_path, ignore_errors=True)
+    shutil.copytree(SOURCE, tmp_path / "runs" / SOURCE.name)
+    app, client = _client(tmp_path)
+    run_id = SOURCE.name
+    try:
+        status = client.get(f"/api/runs/{run_id}/agent")
+        assert status.status_code == 200
+        body = status.json()
+        assert body["run_id"] == run_id
+        assert body["jobs"]["count"] >= 1
+        assert body["state"] in {"collected", "partial_rejected", "collect_ready"}
+
+        report = client.get(f"/api/runs/{run_id}/report")
+        assert report.status_code == 200
+        assert "A6" in report.json()["markdown"]
+
+        exports = client.get(f"/api/runs/{run_id}/exports").json()["exports"]
+        names = {item["name"] for item in exports}
+        assert "report.md" in names
+        assert client.get(f"/api/runs/{run_id}/exports/report.md").status_code == 200
+        assert client.get(f"/api/runs/{run_id}/exports/..%2Fsecret").status_code in {404, 400}
+
+        bvid = next(iter(body["curation"]), archive_field("m4Video4"))
+        put = client.put(f"/api/runs/{run_id}/curation/{bvid}",
+                         json={"status": "shortlisted", "note": "W4 test"})
+        assert put.status_code == 200
+        curation = client.get(f"/api/runs/{run_id}/curation").json()["curation"]
+        assert curation[bvid]["status"] == "shortlisted"
+
+        emitted = client.post(f"/api/runs/{run_id}/agent/emit-jobs", json={})
+        assert emitted.status_code == 200, emitted.text
+        assert emitted.json()["summary"]["count"] >= 1
+        assert client.get(f"/api/runs/{run_id}/agent").json()["jobs"]["count"] >= 1
+
+        generated = client.post(f"/api/runs/{run_id}/report", json={"formats": ["md", "csv"]})
+        assert generated.status_code == 200, generated.text
+        assert (tmp_path / "runs" / run_id / "report.md").is_file()
+    finally:
+        app.state.tasks.shutdown()

@@ -18,15 +18,18 @@ from fastapi import Body, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from .agent import agent_status, read_curation, write_curation
 from .index import RunIndex
 from .read import (acceptance_status, budget_summary, report_status,
                    run_summary, video_detail, video_rows)
 from .tasks import TaskError, TaskManager, TaskStore
 from .safe import BVID_RE, UnsafeRunPath, ensure_safe_run
+from ..analyze import collect, emit_jobs
 from ..asr import transcript_state
 from ..metrics.a8l import compute as compute_a8l
 from ..reviews import ReviewConflict, ReviewError, ReviewStore, audio_path
 from ..review_import import import_m4
+from ..report_analysis import write_outputs
 from ..run import Run
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -515,6 +518,119 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
         rows = video_rows(run_id, path)
         return {"run_id": run_id, "markdown": report.read_text(encoding="utf-8"),
                 "a8l": compute_a8l(Run(path), reviews, rows)}
+
+    def _w4_run(run_id: str) -> tuple[Path, Run]:
+        path = resolve(run_id)
+        ensure_safe_run(path)
+        discovery = path / "discovery"
+        if any((discovery / name).is_file() for name in
+               ("stopped.json", "recovery-pending.json", "recovery-finalizing.json")):
+            raise HTTPException(status_code=409, detail="运行正在停止/恢复，不能进入分析交接")
+        return path, Run(path)
+
+    @app.get("/api/runs/{run_id}/agent")
+    def get_agent(run_id: str) -> dict:
+        _, run = _w4_run(run_id)
+        return agent_status(run, gui_dir)
+
+    @app.post("/api/runs/{run_id}/agent/emit-jobs")
+    def emit_agent_jobs(run_id: str, payload: dict = Body(default={})) -> dict:
+        _, run = _w4_run(run_id)
+        with reviews.run_lock(run_id):
+            started = time.time()
+            try:
+                summary = emit_jobs(run, limit=int(payload.get("limit") or 0),
+                                    strategy=str(payload.get("strategy") or "default"))
+            except RuntimeError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from None
+            run.record_execution("analyze_jobs", time.time() - started,
+                                 success=int(summary.get("count") or 0) > 0,
+                                 accepted=int(summary.get("count") or 0),
+                                 count=int(summary.get("count") or 0))
+            index.rebuild()
+        return {"summary": summary, "agent": agent_status(run, gui_dir)}
+
+    @app.post("/api/runs/{run_id}/agent/collect")
+    def collect_agent(run_id: str) -> dict:
+        _, run = _w4_run(run_id)
+        with reviews.run_lock(run_id):
+            started = time.time()
+            try:
+                summary = collect(run)
+            except RuntimeError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from None
+            accepted = int(summary.get("accepted") or 0)
+            run.record_execution("analyze_collect", time.time() - started,
+                                 success=accepted > 0, accepted=accepted,
+                                 count=accepted)
+            index.rebuild()
+        return {"summary": summary, "agent": agent_status(run, gui_dir)}
+
+    @app.post("/api/runs/{run_id}/report")
+    def generate_report(run_id: str, payload: dict = Body(default={})) -> dict:
+        _, run = _w4_run(run_id)
+        formats = {str(item) for item in (payload.get("formats") or ["md"])}
+        unknown = formats - {"md", "csv", "jsonl"}
+        if unknown:
+            raise HTTPException(status_code=400, detail=f"不支持的格式：{', '.join(sorted(unknown))}")
+        with reviews.run_lock(run_id):
+            started = time.time()
+            result = write_outputs(run, formats=formats)
+            run.record_execution("report", time.time() - started, success=True)
+            result = write_outputs(run, formats=formats)
+            index.rebuild()
+        return {"outputs": result["outputs"], "counts": result["stats"]["counts"]}
+
+    @app.get("/api/runs/{run_id}/agent/jobs/{bvid}")
+    def get_agent_job(run_id: str, bvid: str) -> dict:
+        path, _ = _w4_run(run_id)
+        if not BVID_RE.match(bvid):
+            raise HTTPException(status_code=404, detail="任务书不存在")
+        job = safe_file(path, "analysis", "jobs", f"{bvid}.final.md")
+        return {"bvid": bvid, "text": job.read_text(encoding="utf-8")}
+
+    @app.get("/api/runs/{run_id}/agent/rejected/{bvid}")
+    def get_agent_rejection(run_id: str, bvid: str) -> dict:
+        path, _ = _w4_run(run_id)
+        if not BVID_RE.match(bvid):
+            raise HTTPException(status_code=404, detail="拒绝记录不存在")
+        file = safe_file(path, "rejected", f"{bvid}.json")
+        return {"bvid": bvid, "record": json.loads(file.read_text(encoding="utf-8"))}
+
+    @app.get("/api/runs/{run_id}/curation")
+    def get_curation(run_id: str) -> dict:
+        _w4_run(run_id)
+        return {"run_id": run_id, "curation": read_curation(gui_dir, run_id)}
+
+    @app.put("/api/runs/{run_id}/curation/{bvid}")
+    def put_curation(run_id: str, bvid: str, payload: dict = Body(...)) -> dict:
+        path, _ = _w4_run(run_id)
+        if not BVID_RE.match(bvid):
+            raise HTTPException(status_code=404, detail="视频不存在")
+        if bvid not in {str(item.get("bvid")) for item in video_rows(run_id, path)}:
+            raise HTTPException(status_code=404, detail="视频不存在")
+        with reviews.run_lock(run_id):
+            record = write_curation(gui_dir, run_id, bvid, payload)
+        return {"run_id": run_id, "bvid": bvid, "record": record}
+
+    @app.get("/api/runs/{run_id}/exports")
+    def list_exports(run_id: str) -> dict:
+        path, _ = _w4_run(run_id)
+        items = []
+        for name in ("report.md", "summary.csv", "analysis.jsonl", "acceptance.csv"):
+            file = path / name
+            if file.is_file():
+                items.append({"name": name, "bytes": file.stat().st_size})
+        return {"run_id": run_id, "exports": items}
+
+    @app.get("/api/runs/{run_id}/exports/{name}")
+    def get_export(run_id: str, name: str):
+        path, _ = _w4_run(run_id)
+        if name not in {"report.md", "summary.csv", "analysis.jsonl", "acceptance.csv"}:
+            raise HTTPException(status_code=404, detail="导出不存在")
+        file = safe_file(path, name)
+        media = "text/markdown" if name.endswith(".md") else "text/csv"
+        return FileResponse(file, media_type=media, filename=name)
 
     @app.get("/api/runs/{run_id}/acceptance")
     def get_acceptance(run_id: str) -> dict:

@@ -1,0 +1,48 @@
+# W4：Agent 交接 / 报告 / 选题
+
+> 状态：**开发中**。本阶段复用已签收的 analyze/collect/report 业务能力，新增 Web 交接 API、Agent 页面、选题 overlay 与导出。
+
+## 范围
+
+- 生成 Agent 任务书；
+- 检测 `analysis/out` 返回；
+- 收集校验并展示通过、拒绝、材料不足；
+- 生成/浏览报告；
+- 选题采用/备注；
+- 导出报告、CSV、JSONL、验收表。
+
+## API
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/api/runs/{run_id}/agent` | 交接状态、任务书/输出/拒绝/Q13 |
+| POST | `/api/runs/{run_id}/agent/emit-jobs` | 生成任务书并记录 `analyze_jobs` 执行 |
+| POST | `/api/runs/{run_id}/agent/collect` | 收集校验并记录 `analyze_collect` 执行 |
+| POST | `/api/runs/{run_id}/report` | 生成报告与导出文件 |
+| GET | `/api/runs/{run_id}/report` | 报告 Markdown（已有） |
+| GET | `/api/runs/{run_id}/agent/jobs/{bvid}` | 任务书内容 |
+| GET | `/api/runs/{run_id}/agent/rejected/{bvid}` | 拒绝 JSON |
+| GET/PUT | `/api/runs/{run_id}/curation[/{bvid}]` | 选题 overlay |
+| GET | `/api/runs/{run_id}/exports[/{name}]` | 导出列表与下载 |
+
+## 前端
+
+- `AgentView.vue`：生成任务书、检测返回、收集校验、拒绝记录、生成报告、选题列表；
+- `ReportView.vue`：沿用报告浏览；
+- 入口：运行页“Agent 交接”。
+
+## 状态
+
+`jobs_missing → awaiting_agent → partial_return → collect_ready → collected | partial_rejected | failed`
+
+## 验证
+
+- `tests/test_web_w4.py`：M4 运行副本上的 Agent 状态、报告、导出、选题、生成任务书与报告；
+- `frontend/e2e/w4-agent.mjs`：Agent 页面与报告页面浏览器验收；
+- 复用 CLI `emit_jobs`/`collect`/`write_outputs`，任务执行记录写入同一 manifest。
+
+## 边界
+
+- 首版不调用模型，不要求 API Key；
+- Agent 输出写入 `analysis/out/`，GUI 不直接编辑正式分析；
+- 运行级停止/恢复保护标记存在时拒绝交接写操作。

@@ -15,6 +15,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable
 
+from ..analyze import collect, emit_jobs
+from ..report_analysis import write_outputs
 from ..discover import (DEFAULT_FILTERS, DiscoverOptions, RankingOptions,
                         discover, discover_ranking)
 from ..fetch import FetchOptions, fetch_run
@@ -569,7 +571,8 @@ class TaskManager:
 
     def new_task(self, run_id: str, task_type: str, params: dict, key: str | None = None) -> dict:
         self._reap_stale()
-        if task_type not in {"pipeline", "discover", "fetch", "transcribe"}:
+        if task_type not in {"pipeline", "discover", "fetch", "transcribe",
+                             "emit_jobs", "collect", "report"}:
             raise TaskError("未知任务类型")
         if not RUN_ID_RE.match(str(run_id or "")):
             raise TaskError("非法运行 ID")
@@ -1013,6 +1016,32 @@ class TaskManager:
         result: dict[str, Any] = {"selected": 0, "discovery_skipped": frozen,
                                   "requests": 0, "degraded": [], "retryable": []}
         self.task_results[task_id] = result
+
+        if task["type"] in {"emit_jobs", "collect", "report"}:
+            started = time.time()
+            stage = {"emit_jobs": "analyze_jobs", "collect": "analyze_collect",
+                     "report": "report"}[task["type"]]
+            self._phase(task_id, task["type"], 0.2)
+            if task["type"] == "emit_jobs":
+                summary = emit_jobs(run)
+                total = int(summary.get("count") or 0)
+                result.update(status="succeeded" if total else "partial", selected=total)
+                run.record_execution("analyze_jobs", time.time() - started,
+                                     success=total > 0, accepted=total, count=total)
+            elif task["type"] == "collect":
+                summary = collect(run)
+                total = int(summary.get("accepted") or 0)
+                result.update(status="succeeded" if total else "partial", selected=total,
+                              rejected=len(summary.get("rejected_items") or []))
+                run.record_execution("analyze_collect", time.time() - started,
+                                     success=total > 0, accepted=total, count=total)
+            else:
+                write_outputs(run)
+                run.record_execution("report", time.time() - started, success=True)
+                result["status"] = "succeeded"
+            result["requests"] = 0
+            client.close()
+            return result
 
         def set_requests() -> int:
             result["requests"] = int(client.stats.get("requests") or 0)

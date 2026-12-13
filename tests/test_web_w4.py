@@ -141,3 +141,28 @@ def test_w4_gui_and_cli_artifacts_match():
         app.state.tasks.shutdown()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_w4_agent_task_types_run():
+    import time
+    tmp_path = ROOT / "data" / "_test_w4_tasks"
+    shutil.rmtree(tmp_path, ignore_errors=True)
+    try:
+        shutil.copytree(SOURCE, tmp_path / "runs" / SOURCE.name)
+        app, client = _client(tmp_path)
+        try:
+            task = client.post("/api/tasks", json={"run_id": SOURCE.name,
+                                                   "type": "emit_jobs"}).json()["task"]
+            deadline = time.time() + 20
+            final = None
+            while time.time() < deadline:
+                final = client.get(f"/api/tasks/{task['task_id']}").json()
+                if final["status"] in {"succeeded", "failed", "canceled", "interrupted"}:
+                    break
+                time.sleep(0.05)
+            assert final and final["status"] == "succeeded"
+            assert client.get(f"/api/runs/{SOURCE.name}/agent").json()["jobs"]["count"] >= 1
+        finally:
+            app.state.tasks.shutdown()
+    finally:
+        shutil.rmtree(tmp_path, ignore_errors=True)

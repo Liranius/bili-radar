@@ -612,35 +612,27 @@ class TaskManager:
                     self._begin_recovery(run, task_id)
                     pending = True
                 stop_backup = self._clear_stop_marker(run)
+                # 先完成 pending 归档/删除，再提交 succeeded；失败时外部只能看到 failed。
+                if pending:
+                    self._end_recovery(run, task_id)
                 finished = self.store.finish(task_id, "succeeded", "done", result=result,
                                              worker_id=self.worker_id)
             except Exception:
                 self._restore_stop_marker(run, stop_backup)
-                if pending:
+                if pending and not (run.path / "discovery" / "recovery-pending.json").is_file():
                     try:
-                        self._end_recovery(run, task_id)
+                        self._begin_recovery(run, task_id)
                     except Exception:
                         pass
                 raise
             if finished:
-                if pending:
-                    try:
-                        self._end_recovery(run, task_id)
-                    except Exception as cleanup_error:  # noqa: BLE001
-                        self._restore_stop_marker(run, stop_backup)
-                        self.store.update(task_id, status="failed", phase="failed",
-                                          error=f"恢复清理失败：{cleanup_error}")
-                        self._event(task_id, "failed", {"status": "failed", "phase": "failed",
-                                                        "error": f"恢复清理失败：{cleanup_error}"})
-                        return
-                self._drop_terminal_pending(run, task_id)
                 self._event(task_id, "succeeded", {"status": "succeeded", "phase": "done",
                                                    "progress": 1.0, "result": result})
             else:
                 self._restore_stop_marker(run, stop_backup)
-                if pending:
+                if pending and not (run.path / "discovery" / "recovery-pending.json").is_file():
                     try:
-                        self._end_recovery(run, task_id)
+                        self._begin_recovery(run, task_id)
                     except Exception:
                         pass
                 if self._cancel_requested(task_id):

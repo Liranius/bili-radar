@@ -1332,7 +1332,7 @@ def test_success_commit_failure_keeps_stop_and_cli_rejects(monkeypatch):
         final = _wait(client, resumed.json()["task"]["task_id"])
         assert final["status"] == "failed"
         assert (run.path / "discovery" / "stopped.json").is_file()
-        assert not (run.path / "discovery" / "recovery-pending.json").exists()
+        assert (run.path / "discovery" / "recovery-pending.json").is_file()
         cli = subprocess.run([sys.executable, "-m", "bili_radar", "report",
                               "--run-dir", run.path.name, "--runs-dir", str(tmp / "runs"),
                               "--format", "md", "--quiet"],
@@ -1814,4 +1814,60 @@ def test_legacy_reaper_is_detected_by_synchronized_race():
     finally:
         for path in tmp.glob("*.release"):
             path.write_text("go", encoding="utf-8")
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_success_is_not_published_before_pending_cleanup(monkeypatch):
+    import threading
+    import bili_radar.web.tasks as task_module
+
+    tmp = ROOT / "data" / "_test_w3_success_publish"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _client(tmp)
+        run = Run.create(tmp / "runs", "publish", {"mode": "keyword", "keyword": "p"})
+        query = {"mode": "keyword", "source": "keyword", "keyword": "p", "limit": 10}
+        run.write_json("manifest.json", {"run_id": run.path.name, "query": query,
+                                         "stages": {"discover": {"stopped": "budget_exhausted"}}})
+        run.write_json("videos.json", {"query": query,
+                                      "coverage": {"value": "partial", "stop_reason": "budget_exhausted",
+                                                   "selected_count": 1},
+                                      "videos": [{"bvid": "BV1624BD3A64", "rank": 1}]})
+        run.write_json("discovery/stopped.json", {"reason": "budget_exhausted"})
+        class FakeClient:
+            stats = {"requests": 1}
+            def __init__(self, *args, **kwargs):
+                pass
+            def close(self):
+                pass
+        monkeypatch.setattr(task_module, "BiliClient", FakeClient)
+        monkeypatch.setattr(task_module, "fetch_run", lambda *a, **k: {"count": 1, "material_count": 1})
+        monkeypatch.setattr(task_module, "transcribe_run", lambda *a, **k: {"count": 1, "usable": 1, "results": []})
+        old = app.state.task_store.create(run.path.name, "pipeline", query, "publish-old")
+        app.state.task_store.update(old["task_id"], status="failed")
+        entered = threading.Event()
+        release = threading.Event()
+        original = app.state.tasks._end_recovery
+
+        def blocked_end(*args, **kwargs):
+            entered.set()
+            assert release.wait(timeout=5)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(app.state.tasks, "_end_recovery", blocked_end)
+        resumed = client.post(f"/api/tasks/{old['task_id']}/resume")
+        assert resumed.status_code == 200
+        new_id = resumed.json()["task"]["task_id"]
+        assert entered.wait(timeout=5)
+        snapshot = client.get(f"/api/tasks/{new_id}").json()
+        assert snapshot["status"] == "running"
+        listed = client.get("/api/tasks").json()["tasks"]
+        assert next(item for item in listed if item["task_id"] == new_id)["status"] == "running"
+        assert (run.path / "discovery" / "recovery-pending.json").is_file()
+        release.set()
+        final = _wait(client, new_id)
+        assert final["status"] == "succeeded"
+        assert not (run.path / "discovery" / "recovery-pending.json").exists()
+        assert not (run.path / "discovery" / "stopped.json").exists()
+    finally:
         shutil.rmtree(tmp, ignore_errors=True)

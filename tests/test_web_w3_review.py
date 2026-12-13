@@ -1652,3 +1652,60 @@ def test_legacy_pending_cleanup_failure_does_not_leave_running(monkeypatch):
         assert not (run.path / "discovery" / "stopped.json").exists()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _run_race_worker(tmp, db, task_id, mode, marker, release, result):
+    return subprocess.Popen([sys.executable, str(ROOT / "tests" / "_w3_reap_race.py"),
+                             "--db", str(db), "--task", task_id, "--mode", mode,
+                             "--marker", str(marker), "--release", str(release),
+                             "--result", str(result)], cwd=ROOT)
+
+
+def test_reaper_cross_process_race_conditions():
+    from bili_radar.web.tasks import TaskStore
+
+    tmp = ROOT / "data" / "_test_w3_reap_race2"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        db = tmp / "state" / "tasks.sqlite"
+        store = TaskStore(db)
+        run = Run.create(tmp / "runs", "race", {"mode": "keyword", "keyword": "race"})
+        task = store.create(run.path.name, "pipeline", {}, "race-task")
+        store.update(task["task_id"], status="running", worker_id="w-old")
+        store.update(task["task_id"], heartbeat_epoch=0)
+
+        # 心跳先拿写锁：回收必须等待；提交后不得回收。
+        marker, release, result = tmp / "h.lock", tmp / "h.release", tmp / "h.json"
+        hold = _run_race_worker(tmp, db, task["task_id"], "heartbeat", marker, release, result)
+        deadline = time.time() + 5
+        while time.time() < deadline and not marker.exists():
+            time.sleep(0.01)
+        assert marker.exists()
+        reap = _run_race_worker(tmp, db, task["task_id"], "reap", tmp / "r.lock", release, result)
+        time.sleep(0.2)
+        release.write_text("go", encoding="utf-8")
+        assert hold.wait(timeout=5) == 0
+        assert reap.wait(timeout=5) == 0
+        assert json.loads(result.read_text(encoding="utf-8"))["ids"] == []
+        assert store.get(task["task_id"])["status"] == "running"
+
+        # 成功先拿写锁：回收不得覆盖 succeeded。
+        store.update(task["task_id"], status="running", worker_id="w-old")
+        store.update(task["task_id"], heartbeat_epoch=0)
+        marker2, release2, result2 = tmp / "s.lock", tmp / "s.release", tmp / "s.json"
+        hold2 = _run_race_worker(tmp, db, task["task_id"], "success", marker2, release2, result2)
+        deadline = time.time() + 5
+        while time.time() < deadline and not marker2.exists():
+            time.sleep(0.01)
+        reap2 = _run_race_worker(tmp, db, task["task_id"], "reap", tmp / "r2.lock", release2, result2)
+        time.sleep(0.2)
+        release2.write_text("go", encoding="utf-8")
+        assert hold2.wait(timeout=5) == 0
+        assert reap2.wait(timeout=5) == 0
+        assert json.loads(result2.read_text(encoding="utf-8"))["ids"] == []
+        assert store.get(task["task_id"])["status"] == "succeeded"
+
+    finally:
+        for path in tmp.glob("*.release"):
+            path.write_text("go", encoding="utf-8")
+        shutil.rmtree(tmp, ignore_errors=True)

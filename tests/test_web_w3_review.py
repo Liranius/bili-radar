@@ -1871,3 +1871,65 @@ def test_success_is_not_published_before_pending_cleanup(monkeypatch):
         assert not (run.path / "discovery" / "stopped.json").exists()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_real_pending_delete_failures_then_third_recovery(monkeypatch):
+    import bili_radar.web.tasks as task_module
+
+    tmp = ROOT / "data" / "_test_w3_real_pending_three"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _client(tmp)
+        run = Run.create(tmp / "runs", "real-pending", {"mode": "keyword", "keyword": "p"})
+        query = {"mode": "keyword", "source": "keyword", "keyword": "p", "limit": 10}
+        run.write_json("manifest.json", {"run_id": run.path.name, "query": query,
+                                         "stages": {"discover": {"stopped": "budget_exhausted"}}})
+        run.write_json("videos.json", {"query": query,
+                                      "coverage": {"value": "partial", "stop_reason": "budget_exhausted",
+                                                   "selected_count": 1},
+                                      "videos": [{"bvid": "BV1624BD3A64", "rank": 1}]})
+        run.write_json("discovery/stopped.json", {"reason": "budget_exhausted"})
+        class FakeClient:
+            stats = {"requests": 1}
+            def __init__(self, *args, **kwargs):
+                pass
+            def close(self):
+                pass
+        monkeypatch.setattr(task_module, "BiliClient", FakeClient)
+        monkeypatch.setattr(task_module, "fetch_run", lambda *a, **k: {"count": 1, "material_count": 1})
+        monkeypatch.setattr(task_module, "transcribe_run", lambda *a, **k: {"count": 1, "usable": 1, "results": []})
+        old = app.state.task_store.create(run.path.name, "pipeline", query, "real-three-old")
+        app.state.task_store.update(old["task_id"], status="failed")
+        pending = run.path / "discovery" / "recovery-pending.json"
+        real_unlink = Path.unlink
+        hits = []
+        def fail_pending_unlink(self, *args, **kwargs):
+            if self.name == "recovery-pending.json":
+                hits.append(str(self))
+                raise PermissionError("pending locked")
+            return real_unlink(self, *args, **kwargs)
+        monkeypatch.setattr(Path, "unlink", fail_pending_unlink)
+        first = client.post(f"/api/tasks/{old['task_id']}/resume")
+        assert first.status_code == 200
+        first_final = _wait(client, first.json()["task"]["task_id"])
+        assert first_final["status"] == "failed"
+        assert pending.is_file()
+        assert (run.path / "discovery" / "stopped.json").is_file()
+        second = client.post(f"/api/tasks/{old['task_id']}/resume")
+        assert second.status_code == 200
+        second_final = _wait(client, second.json()["task"]["task_id"])
+        assert second_final["status"] == "failed"
+        assert pending.is_file()
+        assert not app.state.tasks.in_flight
+        assert not app.state.task_store.active(run.path.name)
+        assert len(hits) == 2
+
+        monkeypatch.setattr(Path, "unlink", real_unlink)
+        third = client.post(f"/api/tasks/{old['task_id']}/resume")
+        assert third.status_code == 200
+        third_final = _wait(client, third.json()["task"]["task_id"])
+        assert third_final["status"] == "succeeded"
+        assert not pending.exists()
+        assert not (run.path / "discovery" / "stopped.json").exists()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

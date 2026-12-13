@@ -98,7 +98,7 @@ W4 的 Agent 交接、报告生成与选题不在本阶段。
   - `test_invalid_task_parameters`
   - `test_cancel_running_task_does_not_become_success`
   - `test_create_task_for_existing_run_and_idempotency`
-- `tests/test_web_w3_review.py`（40）：
+- `tests/test_web_w3_review.py`（41）：
   - `test_resume_frozen_does_not_rediscover`
   - `test_budget_precheck_and_partial_discovery`
   - `test_gui_artifacts_match_cli_contract`
@@ -139,9 +139,10 @@ W4 的 Agent 交接、报告生成与选题不在本阶段。
   - `test_legacy_reaper_is_detected_by_synchronized_race`
   - `test_pending_three_recovery_sequence`
   - `test_success_is_not_published_before_pending_cleanup`
+  - `test_real_pending_delete_failures_then_third_recovery`
 - `tests/test_web_w3_cli_parity.py`（1）：
   - `test_cli_and_gui_discovery_artifact_contract`（真实 CLI 阶段 + Web 阶段，模拟外部发现）
-- 当前全套 pytest：**336 passed, 1 skipped**（W1 25、W2 25、W3 50，另有基础回归）
+- 当前全套 pytest：**337 passed, 1 skipped**（W1 25、W2 25、W3 51，另有基础回归）
 - `frontend/e2e/w3-resume.mjs`：创建→取消→恢复→新任务成功→刷新→localStorage 更新；
 - `frontend/e2e/w3-smoke.mjs`：
   - 关键词任务创建、成功、刷新恢复；

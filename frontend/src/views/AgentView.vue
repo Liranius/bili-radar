@@ -119,7 +119,7 @@ onUnmounted(() => { if (timer) clearInterval(timer) })
         <p class="mono muted">{{ agent.jobs.directory }}</p>
         <ul>
           <li v-for="job in agent.jobs.items" :key="job.bvid">
-            <code>{{ job.bvid }}</code> · {{ job.chars }} 字节
+            <code>{{ job.bvid }}</code> · E {{ job.evidence }} · {{ job.chars }} 字符
           </li>
         </ul>
         <div v-if="agent.q13_skipped?.length" class="state warn">

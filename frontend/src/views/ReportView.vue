@@ -9,6 +9,8 @@ const a8l = ref<any>(null)
 const markdown = ref('')
 const loading = ref(true)
 const error = ref('')
+const hasReport = ref(false)
+const generating = ref(false)
 const runId = computed(() => String(route.params.runId))
 const reportTitle = computed(() => {
   if (run.value?.mode !== 'ranking') return '关键词研究报告'
@@ -25,21 +27,42 @@ async function load() {
   run.value = null
   markdown.value = ''
   try {
-    const [r, report, metrics] = await Promise.all([
+    const [r, metrics] = await Promise.all([
       api<RunSummary>(`/api/runs/${target}`),
-      api<{ markdown: string }>(`/api/runs/${target}/report`),
       api<any>(`/api/runs/${target}/metrics/a8l`),
     ])
     if (seq !== requestSeq) return
     run.value = r
-    markdown.value = report.markdown
     a8l.value = metrics
+    try {
+      const report = await api<{ markdown: string }>(`/api/runs/${target}/report`)
+      markdown.value = report.markdown
+      hasReport.value = true
+    } catch {
+      markdown.value = ''
+      hasReport.value = false
+    }
   } catch (e) {
     if (seq === requestSeq) error.value = e instanceof Error ? e.message : String(e)
   } finally {
     if (seq === requestSeq) loading.value = false
   }
 }
+async function generate() {
+  generating.value = true
+  error.value = ''
+  try {
+    await api(`/api/runs/${runId.value}/report`, {
+      method: 'POST', body: JSON.stringify({ formats: ['md', 'csv', 'jsonl'] }),
+    })
+    await load()
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    generating.value = false
+  }
+}
+
 watch(() => route.params.runId, load, { immediate: true })
 
 type Block =
@@ -98,6 +121,7 @@ const blocks = computed<Block[]>(() => {
           <p class="muted mono">{{ runId }}</p>
         </div>
         <RouterLink class="btn ghost" :to="`/runs/${runId}`">返回运行</RouterLink>
+        <RouterLink class="btn ghost" :to="`/runs/${runId}/agent`">Agent 交接</RouterLink>
       </header>
       <section class="metric-row" v-if="run">
         <div class="metric"><span>A1</span><strong>{{ run.metrics.a1 }}/{{ run.metrics.videos }}</strong></div>
@@ -107,7 +131,13 @@ const blocks = computed<Block[]>(() => {
         <div class="metric"><span>A8</span><strong>{{ run.metrics.a8 }}/{{ run.metrics.videos }}</strong></div>
         <div class="metric hint"><span>A8-L</span><strong v-if="a8l?.applicable">{{ a8l.numerator }}/{{ a8l.denominator }}</strong><strong v-else>{{ a8l ? "不适用" : (run ? a8lLabel(run) : "—") }}</strong><small v-if="a8l?.applicable">{{ a8l.status }}</small></div>
       </section>
-      <article class="report-panel">
+      <div v-if="!hasReport" class="state error">
+        <strong>报告尚未生成</strong>
+        <p>先在 Agent 交接页完成收集校验，再生成报告。</p>
+        <button class="btn" :disabled="generating" @click="generate">{{ generating ? '生成中…' : '生成报告' }}</button>
+        <RouterLink class="btn ghost" :to="`/runs/${runId}/agent`">打开 Agent 交接</RouterLink>
+      </div>
+      <article v-if="hasReport" class="report-panel">
         <template v-for="(block, i) in blocks" :key="i">
           <h1 v-if="block.kind === 'h1'">{{ block.text }}</h1>
           <h2 v-else-if="block.kind === 'h2'">{{ block.text }}</h2>

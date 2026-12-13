@@ -64,6 +64,40 @@ class _RunFileLock:
                 self.handle = None
             raise
 
+    def try_acquire(self) -> bool:
+        self.thread_lock.acquire()
+        acquired = False
+        try:
+            if self.depth:
+                self.depth += 1
+                acquired = True
+                return True
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            handle = self.path.open("a+b")
+            try:
+                handle.seek(0, os.SEEK_END)
+                if handle.tell() == 0:
+                    handle.write(b"\0")
+                    handle.flush()
+                handle.seek(0)
+                if fcntl is not None:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                else:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                handle.close()
+                return False
+            self.handle = handle
+            self.depth = 1
+            acquired = True
+            return True
+        finally:
+            if not acquired:
+                self.thread_lock.release()
+
+    def release(self) -> None:
+        self.__exit__(None, None, None)
+
     def __enter__(self):
         self.thread_lock.acquire()
         try:

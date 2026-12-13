@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import sqlite3
 import threading
@@ -344,7 +345,7 @@ class TaskManager:
                 if str(owner.get("task_id") or "") == task["task_id"]:
                     if task["status"] == "succeeded" and not stopped.is_file():
                         try:
-                            finalizing.unlink(missing_ok=True)
+                            self.reconcile_finalizing(task["task_id"])
                         except OSError:
                             pass
                     elif task["status"] in {"failed", "canceled", "interrupted"}:
@@ -357,9 +358,22 @@ class TaskManager:
         while not self._stop.wait(HEARTBEAT_INTERVAL):
             try:
                 self.store.heartbeat(self.worker_id)
+                self._touch_recovery_locks()
                 self._reap_stale()
             except Exception:
                 continue
+
+    def _touch_recovery_locks(self) -> None:
+        for task_id in list(self.in_flight):
+            task = self.store.get(task_id)
+            if not task:
+                continue
+            lock = self._recovery_lock_path(Run(self.runs_dir / task["run_id"]))
+            if lock.is_file():
+                try:
+                    lock.touch()
+                except OSError:
+                    pass
 
     def _reap_stale(self) -> None:
         for task_id in self.store.reap_stale(self.worker_id):
@@ -642,6 +656,7 @@ class TaskManager:
             stop_backup = None
             pending = False
             finalizing = False
+            finalizing_lock = None
             try:
                 if (run.path / "discovery" / "stopped.json").is_file():
                     self._begin_recovery(run, task_id)
@@ -649,6 +664,8 @@ class TaskManager:
                 stop_backup = self._clear_stop_marker(run)
                 if pending:
                     # 先写收尾保护标记，再删除 pending，最后提交 succeeded。
+                    finalizing_lock = self._recovery_lock_path(run)
+                    finalizing_lock.write_text(str(self.worker_id), encoding="utf-8")
                     self._begin_finalizing(run, task_id)
                     finalizing = True
                     self._end_recovery(run, task_id)
@@ -666,6 +683,8 @@ class TaskManager:
                         self._end_finalizing(run, task_id)
                     except Exception:
                         pass
+                if finalizing_lock is not None:
+                    self._release_recovery_lock(finalizing_lock)
                 raise
             if finished:
                 if finalizing:
@@ -678,9 +697,13 @@ class TaskManager:
                                           error="恢复收尾标记清理失败")
                         self._event(task_id, "failed", {"status": "failed", "phase": "failed",
                                                         "error": "恢复收尾标记清理失败"})
+                        if finalizing_lock is not None:
+                            self._release_recovery_lock(finalizing_lock)
                         return
                 self._event(task_id, "succeeded", {"status": "succeeded", "phase": "done",
                                                    "progress": 1.0, "result": result})
+                if finalizing_lock is not None:
+                    self._release_recovery_lock(finalizing_lock)
             else:
                 self._restore_stop_marker(run, stop_backup)
                 if pending and not (run.path / "discovery" / "recovery-pending.json").is_file():
@@ -693,6 +716,8 @@ class TaskManager:
                         self._end_finalizing(run, task_id)
                     except Exception:
                         pass
+                if finalizing_lock is not None:
+                    self._release_recovery_lock(finalizing_lock)
                 if self._cancel_requested(task_id):
                     self._finish_canceled(task_id, self.task_results.get(task_id))
         except TaskCanceled:
@@ -765,6 +790,12 @@ class TaskManager:
         path = self._recovery_finalizing_path(run)
         if not path.is_file():
             return
+        if self._recovery_lock_active(run):
+            return
+        try:
+            self._recovery_lock_path(run).unlink(missing_ok=True)
+        except OSError:
+            return
         try:
             data = json.loads(path.read_text(encoding="utf-8") or "{}")
         except (OSError, ValueError):
@@ -785,6 +816,40 @@ class TaskManager:
     def _recovery_finalizing_path(run: Run) -> Path:
         return run.path / "discovery" / "recovery-finalizing.json"
 
+    @staticmethod
+    def _release_recovery_lock(path) -> None:
+        if path is None:
+            return
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    @staticmethod
+    def _recovery_lock_path(run: Run) -> Path:
+        return run.path / "discovery" / "recovery-finalizing.lock"
+
+    @classmethod
+    def _recovery_lock_active(cls, run: Run) -> bool:
+        path = cls._recovery_lock_path(run)
+        try:
+            if path.is_file() and time.time() - path.stat().st_mtime < HEARTBEAT_TIMEOUT:
+                return True
+        except OSError:
+            pass
+        marker = cls._recovery_finalizing_path(run)
+        try:
+            pid = int(json.loads(marker.read_text(encoding="utf-8") or "{}").get("pid") or 0)
+        except (OSError, ValueError, TypeError):
+            return False
+        if pid <= 0:
+            return False
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+
     def _begin_finalizing(self, run: Run, task_id: str) -> None:
         pending = self._recovery_pending_path(run)
         if not pending.is_file():
@@ -792,6 +857,7 @@ class TaskManager:
         data = json.loads(pending.read_text(encoding="utf-8") or "{}")
         if str(data.get("task_id") or "") != task_id:
             raise RuntimeError("恢复标记属于其他任务")
+        data["pid"] = os.getpid()
         self._recovery_finalizing_path(run).write_text(
             json.dumps(data, ensure_ascii=False) + "\n", encoding="utf-8")
 
@@ -815,6 +881,8 @@ class TaskManager:
         if str(data.get("task_id") or "") != task_id:
             return
         run = Run(run_dir)
+        if self._recovery_lock_active(run):
+            return
         stopped = run_dir / "discovery" / "stopped.json"
         stop_data = data.get("stop_data")
         if not stopped.is_file() and isinstance(stop_data, dict):

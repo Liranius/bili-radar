@@ -758,6 +758,9 @@ class TaskManager:
         task = self.store.get(task_id)
         if not task or task["status"] != "succeeded":
             return
+        # 活跃 worker 正在执行收尾，读接口不得代其删除保护标记。
+        if task_id in self.in_flight:
+            return
         run = Run(self.runs_dir / task["run_id"])
         path = self._recovery_finalizing_path(run)
         if not path.is_file():

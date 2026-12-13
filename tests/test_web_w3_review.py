@@ -40,6 +40,13 @@ def _wait(client: TestClient, task_id: str, timeout: float = 8.0) -> dict:
     raise AssertionError("task timeout")
 
 
+def _wait_worker(manager: TaskManager, timeout: float = 5.0) -> None:
+    deadline = time.time() + timeout
+    while manager.in_flight and time.time() < deadline:
+        time.sleep(0.01)
+    assert not manager.in_flight
+
+
 def _frozen_run(tmp: Path) -> Run:
     run = Run.create(tmp / "runs", "冻结榜单", {"mode": "ranking", "rid": 0})
     query = {"mode": "ranking", "source": "ranking", "rid": 0, "limit": 10,
@@ -1640,7 +1647,7 @@ def test_legacy_pending_cleanup_failure_does_not_leave_running(monkeypatch):
         assert first.status_code == 200
         failed = _wait(client, first.json()["task"]["task_id"])
         assert failed["status"] == "failed"
-        assert not app.state.tasks.in_flight
+        _wait_worker(app.state.tasks)
         assert not app.state.task_store.active(run.path.name)
         assert (run.path / "discovery" / "stopped.json").is_file()
 
@@ -1763,7 +1770,7 @@ def test_pending_three_recovery_sequence(monkeypatch):
         assert second.status_code == 200
         second_final = _wait(client, second.json()["task"]["task_id"])
         assert second_final["status"] == "failed"
-        assert not app.state.tasks.in_flight
+        _wait_worker(app.state.tasks)
         assert not app.state.task_store.active(run.path.name)
         assert pending.is_file()
 
@@ -1921,7 +1928,7 @@ def test_real_pending_delete_failures_then_third_recovery(monkeypatch):
         second_final = _wait(client, second.json()["task"]["task_id"])
         assert second_final["status"] == "failed"
         assert pending.is_file()
-        assert not app.state.tasks.in_flight
+        _wait_worker(app.state.tasks)
         assert not app.state.task_store.active(run.path.name)
         assert len(hits) == 2
 

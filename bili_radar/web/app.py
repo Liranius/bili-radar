@@ -70,12 +70,19 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
 
     def _public_task(task: dict | None) -> dict | None:
         if task and task.get("status") == "succeeded":
+            tasks.reconcile_finalizing(task["task_id"])
             run_dir = runs_dir / str(task.get("run_id") or "")
-            if (run_dir / "discovery" / "recovery-finalizing.json").is_file():
-                task = dict(task)
-                task["status"] = "running"
-                task["phase"] = "finalizing"
-                task["progress"] = min(float(task.get("progress") or 0), 0.99)
+            marker = run_dir / "discovery" / "recovery-finalizing.json"
+            if marker.is_file():
+                try:
+                    owner = json.loads(marker.read_text(encoding="utf-8") or "{}")
+                except (OSError, ValueError):
+                    owner = {}
+                if str(owner.get("task_id") or "") in {"", task["task_id"]}:
+                    task = dict(task)
+                    task["status"] = "running"
+                    task["phase"] = "finalizing"
+                    task["progress"] = min(float(task.get("progress") or 0), 0.99)
         return task
 
     @app.exception_handler(UnsafeRunPath)

@@ -72,7 +72,7 @@ W4 的 Agent 交接、报告生成与选题不在本阶段。
 - 恢复：复制原任务参数创建新任务；已有有效 `videos.json`（非 `queued` 占位）视为冻结榜单，跳过发现；已有 `enrich/`、`transcripts/` 由现有阶段逻辑跳过/续跑；
 - 已有冻结榜单禁止通过 `/api/tasks` 的 `discover/pipeline` 隐式覆盖；需要重新发现必须新建运行；
 - 预算耗尽/平台拦截：创建/恢复前检查共享预算并前置拒绝；运行中停止任务 `failed`，`phase=blocked`，保留部分发现结果与停止原因；
-- 停止标记：当前有效 `discovery/stopped.json` 阻止 CLI 下游；恢复提交期间写绑定 `task_id/worker_id` 的 `discovery/recovery-pending.json` 与 `recovery-finalizing.json`，清理 pending 后提交成功，再移除 finalizing；CLI 对两者均拒绝；启动/回收阶段单个保护文件异常只保留该运行保护，不影响其他运行与服务启动；startup 只处理该 pending 所属任务的已终态记录，运行/取消中任务不清理；心跳回收使用 `BEGIN IMMEDIATE` + 条件 UPDATE，只回收仍 running/canceling 且心跳仍过期的任务；回收 interrupted 后同步核对所属 pending，新恢复任务启动时消费旧 pending；清理/提交异常时保留停止并移除 pending，CLI 对 pending/stopped 均拒绝；原停止记录移入 `discovery/stopped-history/` 并写入 `manifest.stages.discover.stop_history`；
+- 停止标记：当前有效 `discovery/stopped.json` 阻止 CLI 下游；恢复提交期间写绑定 `task_id/worker_id` 的 `discovery/recovery-pending.json` 与 `recovery-finalizing.json`，清理 pending 后提交成功，再移除 finalizing；CLI 对两者均拒绝；启动/回收阶段单个保护文件异常只保留该运行保护，不影响其他运行与服务启动；startup 只处理该 pending 所属任务的已终态记录，运行/取消中任务不清理；心跳回收使用 `BEGIN IMMEDIATE` + 条件 UPDATE，只回收仍 running/canceling 且心跳仍过期的任务；回收 interrupted 后同步核对所属 pending，新恢复任务启动时消费旧 pending；清理/提交异常时保留停止与当前保护标记（pending/finalizing），CLI 对 pending/stopped/finalizing 均拒绝；原停止记录移入 `discovery/stopped-history/` 并写入 `manifest.stages.discover.stop_history`；
 - 部分候选恢复：保留 `coverage=partial` 事实，不标为完整发现；解除停止标记后允许下游及 A6 使用现有部分样本；
 - 合法空排行榜：`coverage.value=empty` 视为成功空样本，跳过 fetch/transcribe；
 - 任务成功后才在 UI 显示“打开运行”。
@@ -145,7 +145,8 @@ W4 的 Agent 交接、报告生成与选题不在本阶段。
 - `tests/test_web_w3_cli_parity.py`（1）：
   - `test_cli_and_gui_discovery_artifact_contract`（真实 CLI 阶段 + Web 阶段，模拟外部发现）
 - `tests/test_w3_reap_review.py`（4，参数化）：真实独立进程并发回收测试
-- 当前全套 pytest：**343 passed, 1 skipped**（W1 25、W2 25、W3 57，另有基础回归）
+- `tests/test_w3_finalizing_review.py`（4）：finalizing 归属、解锁重试与活跃 worker 保护
+- 当前全套 pytest：**347 passed, 1 skipped**（W1 25、W2 25、W3 61，另有基础回归）
 - `frontend/e2e/w3-resume.mjs`：创建→取消→恢复→新任务成功→刷新→localStorage 更新；
 - `frontend/e2e/w3-smoke.mjs`：
   - 关键词任务创建、成功、刷新恢复；

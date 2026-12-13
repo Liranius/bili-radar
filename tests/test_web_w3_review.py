@@ -1709,3 +1709,109 @@ def test_reaper_cross_process_race_conditions():
         for path in tmp.glob("*.release"):
             path.write_text("go", encoding="utf-8")
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_pending_three_recovery_sequence(monkeypatch):
+    import bili_radar.web.tasks as task_module
+
+    tmp = ROOT / "data" / "_test_w3_pending_three"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        app, client = _client(tmp)
+        run = Run.create(tmp / "runs", "pending-three", {"mode": "keyword", "keyword": "p"})
+        query = {"mode": "keyword", "source": "keyword", "keyword": "p", "limit": 10}
+        run.write_json("manifest.json", {"run_id": run.path.name, "query": query,
+                                         "stages": {"discover": {"stopped": "budget_exhausted"}}})
+        run.write_json("videos.json", {"query": query,
+                                      "coverage": {"value": "partial", "stop_reason": "budget_exhausted",
+                                                   "selected_count": 1},
+                                      "videos": [{"bvid": "BV1624BD3A64", "rank": 1}]})
+        run.write_json("discovery/stopped.json", {"reason": "budget_exhausted"})
+        class FakeClient:
+            stats = {"requests": 1}
+            def __init__(self, *args, **kwargs):
+                pass
+            def close(self):
+                pass
+        monkeypatch.setattr(task_module, "BiliClient", FakeClient)
+        monkeypatch.setattr(task_module, "fetch_run", lambda *a, **k: {"count": 1, "material_count": 1})
+        monkeypatch.setattr(task_module, "transcribe_run", lambda *a, **k: {"count": 1, "usable": 1, "results": []})
+        old = app.state.task_store.create(run.path.name, "pipeline", query, "three-old")
+        app.state.task_store.update(old["task_id"], status="failed")
+        real_end = app.state.tasks._end_recovery
+        real_restore = app.state.tasks._restore_pending
+
+        def fail_end(*args, **kwargs):
+            raise PermissionError("end recovery delete failed")
+
+        monkeypatch.setattr(app.state.tasks, "_end_recovery", fail_end)
+        first = client.post(f"/api/tasks/{old['task_id']}/resume")
+        assert first.status_code == 200
+        first_final = _wait(client, first.json()["task"]["task_id"])
+        assert first_final["status"] == "failed"
+        pending = run.path / "discovery" / "recovery-pending.json"
+        assert (run.path / "discovery" / "stopped.json").is_file()
+        assert pending.is_file()
+
+        monkeypatch.setattr(app.state.tasks, "_end_recovery", real_end)
+
+        def fail_restore(*args, **kwargs):
+            raise PermissionError("legacy pending delete failed")
+
+        monkeypatch.setattr(app.state.tasks, "_restore_pending", fail_restore)
+        second = client.post(f"/api/tasks/{old['task_id']}/resume")
+        assert second.status_code == 200
+        second_final = _wait(client, second.json()["task"]["task_id"])
+        assert second_final["status"] == "failed"
+        assert not app.state.tasks.in_flight
+        assert not app.state.task_store.active(run.path.name)
+        assert pending.is_file()
+
+        monkeypatch.setattr(app.state.tasks, "_restore_pending", real_restore)
+        third = client.post(f"/api/tasks/{old['task_id']}/resume")
+        assert third.status_code == 200
+        third_final = _wait(client, third.json()["task"]["task_id"])
+        assert third_final["status"] == "succeeded"
+        assert not pending.exists()
+        assert not (run.path / "discovery" / "stopped.json").exists()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_legacy_reaper_is_detected_by_synchronized_race():
+    from bili_radar.web.tasks import TaskStore
+
+    tmp = ROOT / "data" / "_test_w3_legacy_reap2"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        db = tmp / "state" / "tasks.sqlite"
+        store = TaskStore(db)
+        run = Run.create(tmp / "runs", "legacy", {"mode": "keyword", "keyword": "legacy"})
+        task = store.create(run.path.name, "pipeline", {}, "legacy-task")
+        store.update(task["task_id"], status="running", worker_id="w-old")
+        store.update(task["task_id"], heartbeat_epoch=0)
+        marker = tmp / "legacy.lock"
+        release = tmp / "legacy.release"
+        result = tmp / "legacy.json"
+        legacy = _run_race_worker(tmp, db, task["task_id"], "legacy", marker, release, result)
+        deadline = time.time() + 5
+        while time.time() < deadline and not marker.exists():
+            time.sleep(0.01)
+        assert marker.exists()
+        hold_marker = tmp / "heartbeat.lock"
+        hold_release = tmp / "heartbeat.release"
+        hold = _run_race_worker(tmp, db, task["task_id"], "heartbeat",
+                                hold_marker, hold_release, tmp / "heartbeat.json")
+        deadline = time.time() + 5
+        while time.time() < deadline and not hold_marker.exists():
+            time.sleep(0.01)
+        assert hold_marker.exists()
+        release.write_text("go", encoding="utf-8")
+        hold_release.write_text("go", encoding="utf-8")
+        assert hold.wait(timeout=5) == 0
+        assert legacy.wait(timeout=5) == 0
+        assert json.loads(result.read_text(encoding="utf-8"))["ids"] == [task["task_id"]]
+    finally:
+        for path in tmp.glob("*.release"):
+            path.write_text("go", encoding="utf-8")
+        shutil.rmtree(tmp, ignore_errors=True)

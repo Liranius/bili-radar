@@ -128,7 +128,7 @@ watch(() => route.params.runId, load, { immediate: true })
       </section>
 
       <section class="card">
-        <div class="card-head"><h2>选题清单</h2></div>
+        <div class="card-head"><h2>选题清单</h2><a :href="`/api/runs/${runId}/curation/export`">导出 CSV</a></div>
         <ul>
           <li v-for="video in videos" :key="video.bvid">
             <code>{{ video.bvid }}</code> {{ video.title }}

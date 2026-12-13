@@ -52,6 +52,10 @@ def test_w4_agent_report_curation_and_exports():
         assert put.status_code == 200
         curation = client.get(f"/api/runs/{run_id}/curation").json()["curation"]
         assert curation[bvid]["status"] == "shortlisted"
+        export = client.get(f"/api/runs/{run_id}/curation/export")
+        assert export.status_code == 200
+        assert "bvid,status,note,updated_at" in export.text
+        assert bvid in export.text
 
         emitted = client.post(f"/api/runs/{run_id}/agent/emit-jobs", json={})
         assert emitted.status_code == 200, emitted.text

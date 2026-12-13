@@ -23,6 +23,7 @@
 | GET | `/api/runs/{run_id}/agent/jobs/{bvid}` | 任务书内容 |
 | GET | `/api/runs/{run_id}/agent/rejected/{bvid}` | 拒绝 JSON |
 | GET/PUT | `/api/runs/{run_id}/curation[/{bvid}]` | 选题 overlay |
+| GET | `/api/runs/{run_id}/curation/export` | 选题清单 CSV 导出 |
 | GET | `/api/runs/{run_id}/exports[/{name}]` | 导出列表与下载 |
 
 ## 前端

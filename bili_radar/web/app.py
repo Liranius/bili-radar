@@ -602,6 +602,22 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
         _w4_run(run_id)
         return {"run_id": run_id, "curation": read_curation(gui_dir, run_id)}
 
+    @app.get("/api/runs/{run_id}/curation/export")
+    def export_curation(run_id: str):
+        _w4_run(run_id)
+        import csv
+        import io
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow(["bvid", "status", "note", "updated_at"])
+        for bvid, record in sorted(read_curation(gui_dir, run_id).items()):
+            writer.writerow([bvid, record.get("status", ""), record.get("note", ""),
+                             record.get("updated_at", "")])
+        return Response(content=output.getvalue().encode("utf-8"),
+                        media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition":
+                                 "attachment; filename=curation.csv"})
+
     @app.put("/api/runs/{run_id}/curation/{bvid}")
     def put_curation(run_id: str, bvid: str, payload: dict = Body(...)) -> dict:
         path, _ = _w4_run(run_id)

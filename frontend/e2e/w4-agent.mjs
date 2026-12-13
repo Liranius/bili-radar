@@ -21,6 +21,8 @@ page.on('console', (message) => { if (message.type() === 'error') errors.push(me
 await page.goto(`${base}/?token=${encodeURIComponent(token)}#/runs/${runId}/agent`, { waitUntil: 'networkidle' })
 await page.waitForSelector('text=任务书、收集与报告', { timeout: 10000 })
 await page.waitForSelector('text=生成任务书')
+await page.locator('button', { hasText: '采用' }).first().click()
+await page.waitForTimeout(300)
 await page.screenshot({ path: path.join(shots, 'agent.png'), fullPage: true })
 
 await page.goto(`${base}/?token=${encodeURIComponent(token)}#/runs/${runId}/report`, { waitUntil: 'networkidle' })

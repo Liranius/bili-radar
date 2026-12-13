@@ -40,7 +40,8 @@
 - `tests/test_web_w4.py`：M4 与 AI编程副本上的 Agent 状态、报告、导出、选题、生成任务书、收集校验与报告；
 - `frontend/e2e/w4-agent.mjs`：Agent 页面与报告页面浏览器验收；
 - 复用 CLI `emit_jobs`/`collect`/`write_outputs`，任务执行记录写入同一 manifest；
-- 全套 pytest **351 passed, 1 skipped**；W4 Playwright Agent/报告页面通过。
+- 全套 pytest **352 passed, 1 skipped**；W4 API（M4/AI 运行、emit/collect/report、选题、导出、GUI/CLI 产物）3 项通过；
+- W4 Playwright Agent/报告页面通过。
 
 ## 边界
 

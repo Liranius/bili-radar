@@ -85,3 +85,54 @@ def test_w4_ai_run_report_and_agent_open():
         assert client.get(f"/api/runs/{run_id}/exports/report.md").status_code == 200
     finally:
         app.state.tasks.shutdown()
+
+
+def test_w4_gui_and_cli_artifacts_match():
+    import hashlib
+    import subprocess
+    import sys
+
+    tmp = ROOT / "data" / "_test_w4_parity"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        from bili_radar.web.app import create_app
+        from fastapi.testclient import TestClient
+        shutil.copytree(SOURCE, tmp / "runs" / SOURCE.name)
+        shutil.copytree(SOURCE, tmp / "cli-runs" / SOURCE.name)
+        app = create_app(runs_dir=tmp / "runs", state_dir=tmp / "state",
+                         gui_dir=tmp / "gui", token="w4", test_mode=True)
+        client = TestClient(app, headers={"x-bili-radar-token": "w4"})
+        client.get("/api/session?token=w4")
+        assert client.post(f"/api/runs/{SOURCE.name}/agent/emit-jobs", json={}).status_code == 200
+        assert client.post(f"/api/runs/{SOURCE.name}/agent/collect").status_code == 200
+        assert client.post(f"/api/runs/{SOURCE.name}/report", json={"formats": ["md"]}).status_code == 200
+
+        for args in (
+            ["analyze", "--run-dir", SOURCE.name, "--runs-dir", str(tmp / "cli-runs"),
+             "--emit-jobs", "--quiet"],
+            ["analyze", "--run-dir", SOURCE.name, "--runs-dir", str(tmp / "cli-runs"),
+             "--collect", "--quiet"],
+            ["report", "--run-dir", SOURCE.name, "--runs-dir", str(tmp / "cli-runs"),
+             "--format", "md", "--quiet"],
+        ):
+            result = subprocess.run([sys.executable, "-m", "bili_radar", *args],
+                                    cwd=ROOT, capture_output=True, text=True,
+                                    encoding="utf-8", errors="replace", timeout=60)
+            assert result.returncode == 0, result.stderr
+
+        gui_jobs = tmp / "runs" / SOURCE.name / "analysis" / "jobs"
+        cli_jobs = tmp / "cli-runs" / SOURCE.name / "analysis" / "jobs"
+        gui_names = sorted(p.name for p in gui_jobs.glob("*.final.md"))
+        cli_names = sorted(p.name for p in cli_jobs.glob("*.final.md"))
+        assert gui_names == cli_names
+        for name in gui_names:
+            gui_text = (gui_jobs / name).read_text(encoding="utf-8")
+            cli_text = (cli_jobs / name).read_text(encoding="utf-8")
+            gui_ids = [line.split()[1] for line in gui_text.splitlines() if line.startswith("- [E")]
+            cli_ids = [line.split()[1] for line in cli_text.splitlines() if line.startswith("- [E")]
+            assert gui_ids == cli_ids
+        assert (tmp / "runs" / SOURCE.name / "report.md").is_file()
+        assert (tmp / "cli-runs" / SOURCE.name / "report.md").is_file()
+        app.state.tasks.shutdown()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

@@ -630,7 +630,7 @@ W2 验收必须用 M4 冻结运行 + 归档 review 导入，复现：
 - 任务取消经历 `canceling`，阶段边界确认后才 `canceled`；
 - 排行榜独立快照、manifest stages/executions、任务 result 与 CLI 契约对齐。
 
-### W4：Agent 交接/报告/选题（开发中）
+### W4：Agent 交接/报告/选题（实现完成，待复审）
 
 - emit/collect/report、拒绝查看、报告、选题、导出；
 - 验收：完整闭环；部分拒绝可重试；M4 与 AI编程运行可打开；导出与 CLI 一致。

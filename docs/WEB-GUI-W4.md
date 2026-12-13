@@ -1,6 +1,6 @@
 # W4：Agent 交接 / 报告 / 选题
 
-> 状态：**开发中**。本阶段复用已签收的 analyze/collect/report 业务能力，新增 Web 交接 API、Agent 页面、选题 overlay 与导出。
+> 状态：**实现完成，待 W4 复审**。本阶段复用已签收的 analyze/collect/report 业务能力，新增 Web 交接 API、Agent 页面、选题 overlay 与导出。
 
 ## 范围
 

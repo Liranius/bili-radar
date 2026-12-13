@@ -718,6 +718,14 @@ def test_discover_stop_records_failed_execution(monkeypatch):
                              cwd=ROOT, capture_output=True, text=True,
                              encoding="utf-8", errors="replace", timeout=30)
         assert cli.returncode == 2
+        cli_jobs = subprocess.run([sys.executable, "-m", "bili_radar", "analyze",
+                                   "--run-dir", run.path.name, "--runs-dir", str(tmp / "runs"),
+                                   "--emit-jobs", "--quiet"],
+                                  cwd=ROOT, capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace", timeout=30)
+        assert cli_jobs.returncode == 2
+        assert not (run.path / "report.md").exists()
+        assert not list((run.path / "analysis" / "jobs").glob("*.final.md"))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -1327,7 +1335,16 @@ def test_stop_history_write_failure_keeps_stop(monkeypatch):
                                                    "selected_count": 1},
                                       "videos": [{"bvid": "BV1histfail", "rank": 1}]})
         run.write_json("discovery/stopped.json", {"reason": "budget_exhausted"})
-        (run.path / "discovery" / "stopped-history").write_text("blocked", encoding="utf-8")
+        original_write_text = Path.write_text
+        history_writes = []
+
+        def fail_history(self, data, *args, **kwargs):
+            if self.parent.name == "stopped-history":
+                history_writes.append(str(self))
+                raise OSError("history disk full")
+            return original_write_text(self, data, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "write_text", fail_history)
 
         class FakeClient:
             stats = {"requests": 1}
@@ -1385,8 +1402,12 @@ def test_manifest_cleanup_failure_keeps_stop(monkeypatch):
         app.state.task_store.update(old["task_id"], status="failed")
         original_write = task_module.Run.write_json
 
+        hits = []
+
         def fail_manifest(self, name, data):
-            if name == "manifest.json":
+            if (name == "manifest.json" and isinstance(data, dict)
+                    and (data.get("stages") or {}).get("discover", {}).get("recovered_at")):
+                hits.append(name)
                 raise RuntimeError("manifest write failed")
             return original_write(self, name, data)
 
@@ -1396,6 +1417,7 @@ def test_manifest_cleanup_failure_keeps_stop(monkeypatch):
         final = _wait(client, resumed.json()["task"]["task_id"])
         assert final["status"] == "failed"
         assert (run.path / "discovery" / "stopped.json").is_file()
+        assert hits == ["manifest.json"]
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

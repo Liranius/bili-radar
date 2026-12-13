@@ -1467,7 +1467,7 @@ def _run_cli_analysis(run, tmp):
     a6_lines = [line for line in text.splitlines() if "A6 运行" in line]
     assert a6_lines, text
     assert "无法判定" not in a6_lines[0]
-    assert "通过" in a6_lines[0]
+    assert "（目标 ≤300 秒，通过）" in a6_lines[0]
     assert "通过 0 条" not in text
 
 

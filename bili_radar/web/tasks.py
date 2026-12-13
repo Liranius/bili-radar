@@ -190,17 +190,22 @@ class TaskStore:
                          "AND status IN ('running','canceling')", (time.time(), worker_id))
             conn.commit()
 
-    def reap_stale(self, exclude_worker: str = "") -> int:
+    def reap_stale(self, exclude_worker: str = "") -> list[str]:
         cutoff = time.time() - HEARTBEAT_TIMEOUT
         with self.lock, self._connect() as conn:
-            cursor = conn.execute("""UPDATE tasks SET status='interrupted',
-                                    phase='interrupted', ended_at=?, worker_id=''
-                                    WHERE status IN ('running','canceling')
-                                    AND heartbeat_epoch<=?
-                                    AND (?='' OR worker_id<>?)""",
-                                  (_now(), cutoff, exclude_worker, exclude_worker))
-            conn.commit()
-            return cursor.rowcount
+            rows = conn.execute("""SELECT task_id FROM tasks
+                                   WHERE status IN ('running','canceling')
+                                   AND heartbeat_epoch<=?
+                                   AND (?='' OR worker_id<>?)""",
+                                (cutoff, exclude_worker, exclude_worker)).fetchall()
+            ids = [row["task_id"] for row in rows]
+            if ids:
+                conn.execute("""UPDATE tasks SET status='interrupted',
+                                phase='interrupted', ended_at=?, worker_id=''
+                                WHERE task_id IN ({})""".format(",".join("?" * len(ids))),
+                             (_now(), *ids))
+                conn.commit()
+            return ids
 
     def finish(self, task_id: str, status: str, phase: str, *, result: dict | None = None,
                error: str = "", worker_id: str = "") -> bool:
@@ -320,9 +325,64 @@ class TaskManager:
         while not self._stop.wait(HEARTBEAT_INTERVAL):
             try:
                 self.store.heartbeat(self.worker_id)
-                self.store.reap_stale(self.worker_id)
+                for task_id in self.store.reap_stale(self.worker_id):
+                    self._handle_reaped_task(task_id)
             except Exception:
                 continue
+
+    def _handle_reaped_task(self, task_id: str) -> None:
+        task = self.store.get(task_id)
+        if not task or task["status"] != "interrupted":
+            return
+        run_dir = self.runs_dir / task["run_id"]
+        pending = run_dir / "discovery" / "recovery-pending.json"
+        if not pending.is_file():
+            return
+        try:
+            data = json.loads(pending.read_text(encoding="utf-8") or "{}")
+        except (OSError, ValueError):
+            return
+        if str(data.get("task_id") or "") != task_id:
+            return
+        if self.store.active(task["run_id"]):
+            return
+        newer = [item for item in self.store.list(limit=1000)
+                 if item["run_id"] == task["run_id"]
+                 and item["created_at"] > task["created_at"]
+                 and item["status"] == "succeeded"]
+        if newer:
+            pending.unlink(missing_ok=True)
+            return
+        self._restore_pending(run_dir, task_id)
+
+    def _consume_legacy_pending(self, run: Run, current_task_id: str) -> None:
+        pending = run.path / "discovery" / "recovery-pending.json"
+        if not pending.is_file():
+            return
+        try:
+            data = json.loads(pending.read_text(encoding="utf-8") or "{}")
+        except (OSError, ValueError):
+            return
+        owner = str(data.get("task_id") or "")
+        if not owner or owner == current_task_id:
+            return
+        owner_task = self.store.get(owner)
+        if owner_task and owner_task["status"] in {"failed", "canceled", "interrupted"}:
+            self._restore_pending(run.path, owner)
+
+    def _drop_terminal_pending(self, run: Run, current_task_id: str) -> None:
+        pending = run.path / "discovery" / "recovery-pending.json"
+        if not pending.is_file():
+            return
+        try:
+            data = json.loads(pending.read_text(encoding="utf-8") or "{}")
+        except (OSError, ValueError):
+            return
+        owner = str(data.get("task_id") or "")
+        if owner and owner != current_task_id:
+            owner_task = self.store.get(owner)
+            if owner_task and owner_task["status"] in {"failed", "canceled", "interrupted"}:
+                pending.unlink(missing_ok=True)
 
     def _event(self, task_id: str, event: str, data: dict) -> None:
         self.store.event(task_id, event, data)
@@ -517,6 +577,7 @@ class TaskManager:
         phase = "discover" if task["type"] == "pipeline" else task["type"]
         if not self.store.start(task_id, phase, self.worker_id):
             return
+        self._consume_legacy_pending(Run(self.runs_dir / task["run_id"]), task_id)
         self._event(task_id, "started", {"status": "running", "phase": phase})
         try:
             if task_id in self.cancelled:
@@ -558,6 +619,7 @@ class TaskManager:
                         self._event(task_id, "failed", {"status": "failed", "phase": "failed",
                                                         "error": f"恢复清理失败：{cleanup_error}"})
                         return
+                self._drop_terminal_pending(run, task_id)
                 self._event(task_id, "succeeded", {"status": "succeeded", "phase": "done",
                                                    "progress": 1.0, "result": result})
             else:

@@ -202,7 +202,7 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
         params.pop("mode", None)
         task = tasks.new_run(mode, params, request.headers.get("idempotency-key") or None)
         index.rebuild()
-        return {"run_id": task["run_id"], "task": task}
+        return {"run_id": task["run_id"], "task": _public_task(task)}
 
     @app.get("/api/tasks")
     def list_tasks(limit: int = 50) -> dict:
@@ -216,7 +216,7 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
         params = dict(payload.get("params") or {})
         task = tasks.new_task(run_id, task_type, params,
                               request.headers.get("idempotency-key") or None)
-        return {"task": task}
+        return {"task": _public_task(task)}
 
     @app.get("/api/tasks/{task_id}")
     def get_task(task_id: str) -> dict:
@@ -227,11 +227,12 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
 
     @app.post("/api/tasks/{task_id}/cancel")
     def cancel_task(task_id: str) -> dict:
-        return tasks.cancel(task_id)
+        return _public_task(tasks.cancel(task_id))
 
     @app.post("/api/tasks/{task_id}/resume")
     def resume_task(task_id: str, request: Request) -> dict:
-        return {"task": tasks.resume(task_id, request.headers.get("idempotency-key") or None)}
+        return {"task": _public_task(tasks.resume(
+            task_id, request.headers.get("idempotency-key") or None))}
 
     @app.get("/api/tasks/{task_id}/events")
     def task_events(task_id: str, request: Request):

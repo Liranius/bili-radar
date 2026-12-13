@@ -144,7 +144,8 @@ W4 的 Agent 交接、报告生成与选题不在本阶段。
   - `test_startup_survives_busy_finalizing_file`
 - `tests/test_web_w3_cli_parity.py`（1）：
   - `test_cli_and_gui_discovery_artifact_contract`（真实 CLI 阶段 + Web 阶段，模拟外部发现）
-- 当前全套 pytest：**339 passed, 1 skipped**（W1 25、W2 25、W3 53，另有基础回归）
+- `tests/test_w3_reap_review.py`（4，参数化）：真实独立进程并发回收测试
+- 当前全套 pytest：**343 passed, 1 skipped**（W1 25、W2 25、W3 57，另有基础回归）
 - `frontend/e2e/w3-resume.mjs`：创建→取消→恢复→新任务成功→刷新→localStorage 更新；
 - `frontend/e2e/w3-smoke.mjs`：
   - 关键词任务创建、成功、刷新恢复；

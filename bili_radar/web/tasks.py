@@ -754,6 +754,30 @@ class TaskManager:
     def _recovery_pending_path(run: Run) -> Path:
         return run.path / "discovery" / "recovery-pending.json"
 
+    def reconcile_finalizing(self, task_id: str) -> None:
+        task = self.store.get(task_id)
+        if not task or task["status"] != "succeeded":
+            return
+        run = Run(self.runs_dir / task["run_id"])
+        path = self._recovery_finalizing_path(run)
+        if not path.is_file():
+            return
+        try:
+            data = json.loads(path.read_text(encoding="utf-8") or "{}")
+        except (OSError, ValueError):
+            return
+        if str(data.get("task_id") or "") != task_id:
+            return
+        try:
+            self._end_finalizing(run, task_id)
+        except OSError as exc:
+            try:
+                (run.path / "discovery" / "recovery-errors.log").open(
+                    "a", encoding="utf-8").write(
+                    f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {exc}\n")
+            except OSError:
+                pass
+
     @staticmethod
     def _recovery_finalizing_path(run: Run) -> Path:
         return run.path / "discovery" / "recovery-finalizing.json"

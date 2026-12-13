@@ -1855,7 +1855,8 @@ def test_success_is_not_published_before_pending_cleanup(monkeypatch):
             return original(*args, **kwargs)
 
         monkeypatch.setattr(app.state.tasks, "_end_recovery", blocked_end)
-        resumed = client.post(f"/api/tasks/{old['task_id']}/resume")
+        resumed = client.post(f"/api/tasks/{old['task_id']}/resume",
+                              headers={"idempotency-key": "finalizing-resume"})
         assert resumed.status_code == 200
         new_id = resumed.json()["task"]["task_id"]
         assert entered.wait(timeout=5)
@@ -1979,6 +1980,8 @@ def test_finalizing_marker_blocks_cli_before_success(monkeypatch):
         new_id = resumed.json()["task"]["task_id"]
         assert entered.wait(timeout=5)
         assert client.get(f"/api/tasks/{new_id}").json()["status"] == "running"
+        listed = client.get("/api/tasks").json()["tasks"]
+        assert next(item for item in listed if item["task_id"] == new_id)["status"] == "running"
         assert (run.path / "discovery" / "recovery-finalizing.json").is_file()
         cli = subprocess.run([sys.executable, "-m", "bili_radar", "report",
                               "--run-dir", run.path.name, "--runs-dir", str(tmp / "runs"),

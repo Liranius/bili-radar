@@ -6,6 +6,7 @@ import json
 import re
 import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 
 from .safe import UnsafeRunPath, ensure_safe_run
@@ -27,7 +28,7 @@ class RunIndex:
         return conn
 
     def _init_db(self) -> None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS runs (
                     run_id TEXT PRIMARY KEY,
@@ -72,7 +73,7 @@ class RunIndex:
                 rows.append((path.name, str(path.resolve()), summary["mode"],
                              summary["updated_at"], json.dumps(summary, ensure_ascii=False)))
         review_rows = self._scan_reviews()
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.execute("DELETE FROM runs")
             conn.executemany(
                 "INSERT INTO runs(run_id,path,mode,updated_at,summary_json) VALUES(?,?,?,?,?)", rows)
@@ -150,7 +151,7 @@ class RunIndex:
         }
 
     def list(self, *, limit: int = 100, offset: int = 0) -> list[dict]:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             rows = conn.execute(
                 "SELECT summary_json FROM runs ORDER BY updated_at DESC LIMIT ? OFFSET ?",
                 (max(0, min(500, int(limit))), max(0, int(offset))),
@@ -166,7 +167,7 @@ class RunIndex:
     def path_for(self, run_id: str) -> Path | None:
         if not RUN_ID_RE.match(str(run_id or "")):
             return None
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             row = conn.execute("SELECT path FROM runs WHERE run_id=?", (run_id,)).fetchone()
         if row is None:
             return None
@@ -181,7 +182,7 @@ class RunIndex:
         return path
 
     def get(self, run_id: str) -> dict | None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             row = conn.execute("SELECT summary_json FROM runs WHERE run_id=?", (run_id,)).fetchone()
         if row is None:
             return None

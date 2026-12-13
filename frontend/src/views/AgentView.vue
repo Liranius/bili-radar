@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, type VideoRow } from '../api'
 
@@ -12,6 +12,14 @@ const loading = ref(true)
 const busy = ref('')
 const error = ref('')
 const message = ref('')
+const notes = ref<Record<string, string>>({})
+const labels: Record<string, string> = {
+  jobs_missing: '待生成任务书', awaiting_agent: '等待 Agent 返回',
+  partial_return: '部分返回', collect_ready: '可收集', collected: '已收集',
+  partial_rejected: '部分拒收', failed: '失败',
+}
+const stateLabel = computed(() => labels[String(agent.value?.state || '')] || String(agent.value?.state || ''))
+let timer: ReturnType<typeof setInterval> | undefined
 
 async function load() {
   loading.value = true
@@ -25,6 +33,9 @@ async function load() {
     agent.value = status
     videos.value = list.videos
     exports.value = files.exports
+    for (const item of agent.value.curation || {}) {
+      if (notes.value[item] === undefined) notes.value[item] = ''
+    }
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -33,6 +44,9 @@ async function load() {
 }
 
 async function post(path: string, body: Record<string, unknown> = {}) {
+  if (path.includes('emit') && agent.value?.jobs?.count) {
+    if (!window.confirm('重新生成任务书会替换当前任务书，是否继续？')) return
+  }
   busy.value = path
   error.value = ''
   message.value = ''
@@ -41,7 +55,7 @@ async function post(path: string, body: Record<string, unknown> = {}) {
       method: 'POST', body: JSON.stringify(body),
     })
     if (result.agent) agent.value = result.agent
-    if (path.includes('report')) await load()
+    if (path.includes('report') || path.includes('collect') || path.includes('emit')) await load()
     message.value = path.includes('emit') ? '任务书已生成' : path.includes('collect') ? '收集校验完成' : '报告已生成'
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
@@ -50,11 +64,13 @@ async function post(path: string, body: Record<string, unknown> = {}) {
   }
 }
 
-async function curate(bvid: string, status: string) {
+async function curate(bvid: string, status: string, withNote = false) {
   busy.value = bvid
   try {
+    const body: Record<string, string> = { status }
+    if (withNote) body.note = notes.value[bvid] ?? ''
     await api(`/api/runs/${runId.value}/curation/${bvid}`, {
-      method: 'PUT', body: JSON.stringify({ status }),
+      method: 'PUT', body: JSON.stringify(body),
     })
     await load()
   } catch (e) {
@@ -64,7 +80,14 @@ async function curate(bvid: string, status: string) {
   }
 }
 
-watch(() => route.params.runId, load, { immediate: true })
+watch(() => route.params.runId, () => {
+  load()
+  if (timer) clearInterval(timer)
+  timer = setInterval(() => {
+    if (['awaiting_agent', 'partial_return'].includes(agent.value?.state)) load()
+  }, 3000)
+}, { immediate: true })
+onUnmounted(() => { if (timer) clearInterval(timer) })
 </script>
 
 <template>
@@ -88,12 +111,21 @@ watch(() => route.params.runId, load, { immediate: true })
       <p v-if="message" class="state ok">{{ message }}</p>
 
       <section class="card">
-        <div class="card-head"><h2>1. 生成任务书</h2><span class="pill">{{ agent.state }}</span></div>
+        <div class="card-head"><h2>1. 生成任务书</h2><span class="pill">{{ stateLabel }}</span></div>
         <p class="muted">任务书 {{ agent.jobs.count }} 份 · 返回 {{ agent.outputs.count }} 份 · 拒绝 {{ agent.rejected.count }} 份</p>
         <button class="btn" :disabled="!!busy" @click="post('/agent/emit-jobs')">
           {{ busy.includes('emit') ? '生成中…' : '生成任务书' }}
         </button>
         <p class="mono muted">{{ agent.jobs.directory }}</p>
+        <ul>
+          <li v-for="job in agent.jobs.items" :key="job.bvid">
+            <code>{{ job.bvid }}</code> · {{ job.chars }} 字节
+          </li>
+        </ul>
+        <div v-if="agent.q13_skipped?.length" class="state warn">
+          Q13 跳过 {{ agent.q13_skipped.length }} 条：
+          <span v-for="item in agent.q13_skipped" :key="item.bvid">{{ item.bvid }}（{{ item.reason }}）</span>
+        </div>
       </section>
 
       <section class="card">
@@ -133,9 +165,11 @@ watch(() => route.params.runId, load, { immediate: true })
           <li v-for="video in videos" :key="video.bvid">
             <code>{{ video.bvid }}</code> {{ video.title }}
             <span v-if="agent.curation[video.bvid]" class="pill">{{ agent.curation[video.bvid].status }}</span>
+            <input v-model="notes[video.bvid]" placeholder="选题备注" />
             <button class="btn tiny" :disabled="!!busy" @click="curate(video.bvid, 'shortlisted')">采用</button>
             <button class="btn tiny ghost" :disabled="!!busy" @click="curate(video.bvid, 'hold')">暂存</button>
             <button class="btn tiny ghost" :disabled="!!busy" @click="curate(video.bvid, 'rejected')">弃用</button>
+            <button class="btn tiny ghost" :disabled="!!busy" @click="curate(video.bvid, agent.curation[video.bvid]?.status || 'hold', true)">保存备注</button>
           </li>
         </ul>
       </section>

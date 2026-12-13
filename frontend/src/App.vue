@@ -33,7 +33,7 @@ onMounted(async () => {
         <span class="brand-mark">br</span>
         <div>
           <strong>bili-radar</strong>
-          <small>研究工作台 · W2</small>
+          <small>研究工作台 · W4</small>
         </div>
       </div>
       <nav>

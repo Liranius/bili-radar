@@ -17,10 +17,17 @@ const page = await browser.newPage({ viewport: { width: 1440, height: 1050 } })
 const errors = []
 page.on('pageerror', (error) => errors.push(String(error)))
 page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()) })
+page.on('dialog', (dialog) => dialog.accept())
 
 await page.goto(`${base}/?token=${encodeURIComponent(token)}#/runs/${runId}/agent`, { waitUntil: 'networkidle' })
 await page.waitForSelector('text=任务书、收集与报告', { timeout: 10000 })
 await page.waitForSelector('text=生成任务书')
+await page.getByRole('button', { name: '生成任务书' }).click()
+await page.waitForSelector('text=任务书已生成', { timeout: 30000 })
+await page.getByRole('button', { name: '收集校验' }).click()
+await page.waitForSelector('text=收集校验完成', { timeout: 30000 })
+await page.getByRole('button', { name: /生成报告/ }).click()
+await page.waitForSelector('text=报告已生成', { timeout: 30000 })
 await page.locator('button', { hasText: '采用' }).first().click()
 await page.waitForTimeout(300)
 await page.screenshot({ path: path.join(shots, 'agent.png'), fullPage: true })
@@ -32,7 +39,10 @@ await page.screenshot({ path: path.join(shots, 'report.png'), fullPage: true })
 
 const agent = await page.evaluate(async ({ base, token, runId }) => {
   const response = await fetch(`${base}/api/runs/${runId}/agent`, { headers: { 'x-bili-radar-token': token } })
-  return response.json()
+  const data = await response.json()
+  const report = await fetch(`${base}/api/runs/${runId}/report`, { headers: { 'x-bili-radar-token': token } })
+  const exports = await fetch(`${base}/api/runs/${runId}/exports`, { headers: { 'x-bili-radar-token': token } })
+  return { ...data, report_status: report.status, exports: (await exports.json()).exports }
 }, { base, token, runId })
 
 await browser.close()
@@ -40,4 +50,6 @@ if (errors.length) {
   console.error(errors.join('\n'))
   process.exit(1)
 }
-console.log(JSON.stringify({ ok: true, state: agent.state, jobs: agent.jobs.count, outputs: agent.outputs.count }))
+if (agent.report_status !== 200) { console.error('report missing'); process.exit(1) }
+console.log(JSON.stringify({ ok: true, state: agent.state, jobs: agent.jobs.count,
+  outputs: agent.outputs.count, exports: agent.exports.map((item) => item.name) }))

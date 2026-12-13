@@ -18,9 +18,9 @@ from fastapi import Body, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from .agent import agent_status, read_curation, write_curation
+from .agent import agent_lock, agent_status, read_curation, write_curation
 from .index import RunIndex
-from .read import (acceptance_status, budget_summary, report_status,
+from .read import (acceptance_status, artifact_status, budget_summary, report_status,
                    run_summary, video_detail, video_rows)
 from .tasks import TaskError, TaskManager, TaskStore
 from .safe import BVID_RE, UnsafeRunPath, ensure_safe_run
@@ -536,25 +536,39 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
     @app.post("/api/runs/{run_id}/agent/emit-jobs")
     def emit_agent_jobs(run_id: str, payload: dict = Body(default={})) -> dict:
         _, run = _w4_run(run_id)
-        with reviews.run_lock(run_id):
+        with agent_lock(run):
             started = time.time()
             try:
                 summary = emit_jobs(run, limit=int(payload.get("limit") or 0),
-                                    strategy=str(payload.get("strategy") or "default"))
+                                    strategy=str(payload.get("strategy") or "hybrid"))
             except RuntimeError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from None
+            batch = time.strftime("%Y%m%dT%H%M%S") + "-" + str(int(time.time() * 1000))[-4:]
             run.record_execution("analyze_jobs", time.time() - started,
                                  success=int(summary.get("count") or 0) > 0,
                                  accepted=int(summary.get("count") or 0),
-                                 count=int(summary.get("count") or 0))
+                                 count=int(summary.get("count") or 0), batch=batch)
             index.rebuild()
         return {"summary": summary, "agent": agent_status(run, gui_dir)}
 
     @app.post("/api/runs/{run_id}/agent/collect")
     def collect_agent(run_id: str) -> dict:
         _, run = _w4_run(run_id)
-        with reviews.run_lock(run_id):
+        with agent_lock(run):
             started = time.time()
+            last_jobs = run.last_execution("analyze_jobs") or {}
+            batch = str(last_jobs.get("batch") or last_jobs.get("ended_at") or "")
+            if batch and last_jobs.get("ended_at"):
+                try:
+                    from datetime import datetime
+                    gap = max(0.0, time.time() - datetime.fromisoformat(
+                        str(last_jobs["ended_at"])).timestamp())
+                except ValueError:
+                    gap = 0.0
+                if gap > 0:
+                    run.record_agent_wait(gap, started_at=str(last_jobs["ended_at"]),
+                                          ended_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                                          batch=batch)
             try:
                 summary = collect(run)
             except RuntimeError as exc:
@@ -562,7 +576,8 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
             accepted = int(summary.get("accepted") or 0)
             run.record_execution("analyze_collect", time.time() - started,
                                  success=accepted > 0, accepted=accepted,
-                                 count=accepted)
+                                 count=accepted, batch=batch,
+                                 failed_claims=int(summary.get("failed_claims") or 0))
             index.rebuild()
         return {"summary": summary, "agent": agent_status(run, gui_dir)}
 
@@ -573,10 +588,13 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
         unknown = formats - {"md", "csv", "jsonl"}
         if unknown:
             raise HTTPException(status_code=400, detail=f"不支持的格式：{', '.join(sorted(unknown))}")
-        with reviews.run_lock(run_id):
+        with agent_lock(run):
             started = time.time()
+            last_collect = run.last_execution("analyze_collect") or {}
+            batch = str(last_collect.get("batch") or "")
             result = write_outputs(run, formats=formats)
-            run.record_execution("report", time.time() - started, success=True)
+            run.record_execution("report", time.time() - started, success=True,
+                                 batch=batch, formats=sorted(formats))
             result = write_outputs(run, formats=formats)
             index.rebuild()
         return {"outputs": result["outputs"], "counts": result["stats"]["counts"]}
@@ -625,9 +643,48 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
             raise HTTPException(status_code=404, detail="视频不存在")
         if bvid not in {str(item.get("bvid")) for item in video_rows(run_id, path)}:
             raise HTTPException(status_code=404, detail="视频不存在")
-        with reviews.run_lock(run_id):
+        try:
             record = write_curation(gui_dir, run_id, bvid, payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
         return {"run_id": run_id, "bvid": bvid, "record": record}
+
+    def _export_valid(path: Path, name: str) -> bool:
+        from ..run import Run as _Run
+        run = _Run(path)
+        if name in {"report.md", "acceptance.csv"}:
+            return bool(artifact_status(path, name)[0])
+        if not artifact_status(path, "report.md")[0]:
+            return False
+        report = run.last_execution("report") or {}
+        collect = run.last_execution("analyze_collect") or {}
+        if not report or not collect:
+            return False
+        report_batch = str(report.get("batch") or "")
+        collect_batch = str(collect.get("batch") or "")
+        if report_batch and collect_batch and report_batch != collect_batch:
+            return False
+        formats = report.get("formats") or []
+        if formats and name == "summary.csv" and "csv" not in formats:
+            return False
+        if formats and name == "analysis.jsonl" and "jsonl" not in formats:
+            return False
+        jobs = {p.name[:-len(".final.md")]
+                for p in (path / "analysis" / "jobs").glob("*.final.md")}
+        accepted = {bvid for bvid in jobs
+                    if (path / "analysis" / f"{bvid}.json").is_file()}
+        try:
+            if name == "summary.csv":
+                import csv
+                with (path / "summary.csv").open(encoding="utf-8-sig", newline="") as handle:
+                    observed = {str(row.get("bvid") or "") for row in csv.DictReader(handle)}
+            else:
+                observed = {str(json.loads(line).get("bvid") or "")
+                            for line in (path / "analysis.jsonl").read_text(
+                                encoding="utf-8").splitlines() if line.strip()}
+        except (OSError, ValueError, KeyError):
+            return False
+        return observed == accepted
 
     @app.get("/api/runs/{run_id}/exports")
     def list_exports(run_id: str) -> dict:
@@ -637,9 +694,7 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
             file = path / name
             if not file.is_file():
                 continue
-            if name == "report.md" and not report_status(path)[0]:
-                continue
-            if name == "acceptance.csv" and not acceptance_status(path)[0]:
+            if not _export_valid(path, name):
                 continue
             items.append({"name": name, "bytes": file.stat().st_size})
         return {"run_id": run_id, "exports": items}
@@ -649,10 +704,8 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
         path, _ = _w4_run(run_id)
         if name not in {"report.md", "summary.csv", "analysis.jsonl", "acceptance.csv"}:
             raise HTTPException(status_code=404, detail="导出不存在")
-        if name == "report.md" and not report_status(path)[0]:
-            raise HTTPException(status_code=409, detail="报告不属于当前有效批次")
-        if name == "acceptance.csv" and not acceptance_status(path)[0]:
-            raise HTTPException(status_code=409, detail="验收表不属于当前有效批次")
+        if not _export_valid(path, name):
+            raise HTTPException(status_code=409, detail="导出不属于当前有效批次")
         file = safe_file(path, name)
         media = "text/markdown" if name.endswith(".md") else "text/csv"
         return FileResponse(file, media_type=media, filename=name)

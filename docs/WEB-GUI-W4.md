@@ -37,12 +37,19 @@
 
 `jobs_missing → awaiting_agent → partial_return → collect_ready → collected | partial_rejected | failed`
 
+- 默认任务书策略与 CLI 一致为 `hybrid`；
+- Web 收集记录 `batch`、`agent_wait`，报告记录 `batch/formats`；
+- 短任务与直接接口共用 `analysis/.write.lock` 和运行保护检查；
+- 四类导出统一校验批次、格式与内容；
+- 选题未提交 `note` 时保留原备注。
+
 ## 验证
 
 - `tests/test_web_w4.py`：M4 与 AI编程副本上的 Agent 状态、报告、导出、选题、生成任务书、收集校验与报告；
+- `tests/test_w4_review.py`：审核方 19 条反向回归（默认策略、批次/A6、交接状态、四类导出、运行保护、拒收语义、备注保留）；
 - `frontend/e2e/w4-agent.mjs`：Agent 页面与报告页面浏览器验收；
 - 复用 CLI `emit_jobs`/`collect`/`write_outputs`，任务执行记录写入同一 manifest；
-- 全套 pytest **354 passed, 1 skipped**；W4 API（M4/AI 运行、emit/collect/report、选题、导出、GUI/CLI 产物、agent 任务类型、部分拒绝重试）5 项通过；
+- 全套 pytest **373 passed, 1 skipped**；W4 API 5 项 + 审核方 19 条反向回归全部通过；
 - W4 Playwright Agent/报告页面通过。
 
 ## 边界

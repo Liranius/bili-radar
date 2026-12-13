@@ -25,6 +25,7 @@ from ..limits import StopSignal
 from ..reviews import RUN_ID_RE, _RunFileLock
 from ..run import Run
 from ..transcribe import TranscribeOptions, transcribe_run
+from .agent import agent_lock
 from .read import budget_summary
 
 TERMINAL = {"succeeded", "failed", "canceled", "interrupted"}
@@ -579,6 +580,10 @@ class TaskManager:
         run = Run(self.runs_dir / run_id)
         if not (run.path / "manifest.json").exists():
             raise TaskError("运行不存在", "not_found", 404)
+        if task_type in {"emit_jobs", "collect", "report"}:
+            guards = ("stopped.json", "recovery-pending.json", "recovery-finalizing.json")
+            if any((run.path / "discovery" / name).is_file() for name in guards):
+                raise TaskError("运行正在停止/恢复，不能进入分析交接", "conflict", 409)
         params = self._task_params(run, task_type, dict(params or {}))
         idem = key or hashlib.sha256(_json({"run_id": run_id, "type": task_type,
                                             "params": params}).encode("utf-8")).hexdigest()
@@ -1018,27 +1023,52 @@ class TaskManager:
         self.task_results[task_id] = result
 
         if task["type"] in {"emit_jobs", "collect", "report"}:
+            guards = ("stopped.json", "recovery-pending.json", "recovery-finalizing.json")
+            if any((run.path / "discovery" / name).is_file() for name in guards):
+                client.close()
+                raise RuntimeError("运行正在停止/恢复，不能进入分析交接")
             started = time.time()
-            stage = {"emit_jobs": "analyze_jobs", "collect": "analyze_collect",
-                     "report": "report"}[task["type"]]
-            self._phase(task_id, task["type"], 0.2)
-            if task["type"] == "emit_jobs":
-                summary = emit_jobs(run)
-                total = int(summary.get("count") or 0)
-                result.update(status="succeeded" if total else "partial", selected=total)
-                run.record_execution("analyze_jobs", time.time() - started,
-                                     success=total > 0, accepted=total, count=total)
-            elif task["type"] == "collect":
-                summary = collect(run)
-                total = int(summary.get("accepted") or 0)
-                result.update(status="succeeded" if total else "partial", selected=total,
-                              rejected=len(summary.get("rejected_items") or []))
-                run.record_execution("analyze_collect", time.time() - started,
-                                     success=total > 0, accepted=total, count=total)
-            else:
-                write_outputs(run)
-                run.record_execution("report", time.time() - started, success=True)
-                result["status"] = "succeeded"
+            with agent_lock(run):
+                self._phase(task_id, task["type"], 0.2)
+                if task["type"] == "emit_jobs":
+                    summary = emit_jobs(run, strategy="hybrid")
+                    total = int(summary.get("count") or 0)
+                    batch = time.strftime("%Y%m%dT%H%M%S") + "-" + str(int(time.time() * 1000))[-4:]
+                    result.update(status="succeeded" if total else "partial", selected=total)
+                    run.record_execution("analyze_jobs", time.time() - started,
+                                         success=total > 0, accepted=total, count=total,
+                                         batch=batch)
+                elif task["type"] == "collect":
+                    last_jobs = run.last_execution("analyze_jobs") or {}
+                    batch = str(last_jobs.get("batch") or last_jobs.get("ended_at") or "")
+                    if batch and last_jobs.get("ended_at"):
+                        try:
+                            gap = max(0.0, time.time() - time.mktime(time.strptime(
+                                str(last_jobs["ended_at"]), "%Y-%m-%dT%H:%M:%S%z")))
+                        except ValueError:
+                            gap = 0.0
+                        if gap > 0:
+                            run.record_agent_wait(gap, started_at=str(last_jobs["ended_at"]),
+                                                  ended_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                                                  batch=batch)
+                    summary = collect(run)
+                    total = int(summary.get("accepted") or 0)
+                    rejected = len(summary.get("rejected_items") or [])
+                    result.update(status="partial" if rejected else "succeeded",
+                                  selected=total, rejected=rejected)
+                    run.record_execution("analyze_collect", time.time() - started,
+                                         success=total > 0, accepted=total, count=total,
+                                         batch=batch,
+                                         failed_claims=int(summary.get("failed_claims") or 0))
+                else:
+                    last_collect = run.last_execution("analyze_collect") or {}
+                    batch = str(last_collect.get("batch") or "")
+                    formats = {"md", "csv", "jsonl"}
+                    result["outputs"] = write_outputs(run, formats=formats)["outputs"]
+                    run.record_execution("report", time.time() - started, success=True,
+                                         batch=batch, formats=sorted(formats))
+                    result["outputs"] = write_outputs(run, formats=formats)["outputs"]
+                    result["status"] = "succeeded"
             result["requests"] = 0
             client.close()
             return result

@@ -1,4 +1,4 @@
-"""W4 Agent 交接与选题状态读取。"""
+"""W4 Agent 交接、批次与选题状态。"""
 
 from __future__ import annotations
 
@@ -8,6 +8,11 @@ from pathlib import Path
 from typing import Any
 
 from ..run import Run
+from ..reviews import _RunFileLock
+
+
+def agent_lock(run: Run) -> _RunFileLock:
+    return _RunFileLock(run.path / "analysis" / ".write.lock")
 
 
 def job_items(run: Run) -> list[dict]:
@@ -19,18 +24,24 @@ def job_items(run: Run) -> list[dict]:
     return items
 
 
-def output_items(run: Run) -> list[dict]:
+def output_items(run: Run, job_bvids: set[str]) -> list[dict]:
     out_dir = run.path / "analysis" / "out"
     items = []
-    for path in sorted(out_dir.glob("*.json")) if out_dir.exists() else []:
+    if not out_dir.exists():
+        return items
+    for path in sorted(out_dir.glob("*.json")):
+        if path.stem not in job_bvids:
+            continue
         items.append({"bvid": path.stem,
                       "chars": path.stat().st_size if path.is_file() else 0})
     return items
 
 
-def rejected_items(run: Run) -> list[dict]:
+def rejected_items(run: Run, job_bvids: set[str] | None = None) -> list[dict]:
     rows = []
     for path in sorted((run.path / "rejected").glob("*.json")):
+        if job_bvids is not None and path.stem not in job_bvids:
+            continue
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -54,23 +65,39 @@ def read_curation(gui_dir: Path, run_id: str) -> dict[str, dict]:
     return data if isinstance(data, dict) else {}
 
 
+CURATION_STATUSES = {"shortlisted", "hold", "rejected"}
+
+
 def write_curation(gui_dir: Path, run_id: str, bvid: str, payload: dict) -> dict:
+    status = str(payload.get("status") or "")
+    if status not in CURATION_STATUSES:
+        raise ValueError("非法选题状态")
     path = curation_path(gui_dir, run_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     data = read_curation(gui_dir, run_id)
-    record = {"status": str(payload.get("status") or "shortlisted"),
-              "note": str(payload.get("note") or ""),
+    previous = data.get(bvid) or {}
+    record = {"status": status,
+              "note": str(payload["note"]) if "note" in payload else str(previous.get("note") or ""),
               "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
     data[bvid] = record
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return record
 
 
+def _analysis_bvids(run: Run, job_bvids: set[str]) -> set[str]:
+    accepted = set()
+    for bvid in job_bvids:
+        if (run.path / "analysis" / f"{bvid}.json").is_file():
+            accepted.add(bvid)
+    return accepted
+
+
 def agent_status(run: Run, gui_dir: Path) -> dict[str, Any]:
     jobs = job_items(run)
-    outputs = output_items(run)
-    rejected = rejected_items(run)
-    analysis = sorted((run.path / "analysis").glob("*.json"))
+    job_bvids = {item["bvid"] for item in jobs}
+    outputs = output_items(run, job_bvids)
+    rejected = rejected_items(run, job_bvids)
+    analyses = _analysis_bvids(run, job_bvids)
     q13_path = run.path / "analysis" / "q13-skipped.json"
     try:
         q13 = json.loads(q13_path.read_text(encoding="utf-8")) if q13_path.is_file() else []
@@ -78,17 +105,22 @@ def agent_status(run: Run, gui_dir: Path) -> dict[str, Any]:
         q13 = []
     last_jobs = run.last_execution("analyze_jobs") or {}
     last_collect = run.last_execution("analyze_collect") or {}
+    jobs_batch = str(last_jobs.get("batch") or "")
+    collect_batch = str(last_collect.get("batch") or "")
+    current_outputs = len(outputs)
     if not jobs:
         state = "jobs_missing"
-    elif not outputs:
+    elif not current_outputs:
         state = "awaiting_agent"
-    elif len(outputs) < len(jobs):
+    elif current_outputs < len(jobs):
         state = "partial_return"
+    elif jobs_batch and collect_batch != jobs_batch:
+        state = "collect_ready"
     elif last_collect.get("success") is False:
         state = "failed"
     elif rejected:
         state = "partial_rejected"
-    elif analysis:
+    elif analyses:
         state = "collected"
     else:
         state = "collect_ready"
@@ -96,12 +128,13 @@ def agent_status(run: Run, gui_dir: Path) -> dict[str, Any]:
         "run_id": run.path.name,
         "state": state,
         "jobs": {"count": len(jobs), "items": jobs, "directory": str(run.path / "analysis" / "jobs")},
-        "outputs": {"count": len(outputs), "items": outputs,
-                    "missing": sorted({item["bvid"] for item in jobs} - {item["bvid"] for item in outputs})},
+        "outputs": {"count": current_outputs, "items": outputs,
+                    "missing": sorted(job_bvids - {item["bvid"] for item in outputs})},
         "rejected": {"count": len(rejected), "items": rejected},
         "q13_skipped": q13 if isinstance(q13, list) else [],
-        "analysis_count": len(analysis),
-        "batch": last_jobs.get("batch") or "",
+        "analysis_count": len(analyses),
+        "batch": jobs_batch,
+        "collect_batch": collect_batch,
         "last_collect": last_collect,
         "curation": read_curation(gui_dir, run.path.name),
     }

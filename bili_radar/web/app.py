@@ -635,8 +635,13 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
         items = []
         for name in ("report.md", "summary.csv", "analysis.jsonl", "acceptance.csv"):
             file = path / name
-            if file.is_file():
-                items.append({"name": name, "bytes": file.stat().st_size})
+            if not file.is_file():
+                continue
+            if name == "report.md" and not report_status(path)[0]:
+                continue
+            if name == "acceptance.csv" and not acceptance_status(path)[0]:
+                continue
+            items.append({"name": name, "bytes": file.stat().st_size})
         return {"run_id": run_id, "exports": items}
 
     @app.get("/api/runs/{run_id}/exports/{name}")
@@ -644,6 +649,10 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
         path, _ = _w4_run(run_id)
         if name not in {"report.md", "summary.csv", "analysis.jsonl", "acceptance.csv"}:
             raise HTTPException(status_code=404, detail="导出不存在")
+        if name == "report.md" and not report_status(path)[0]:
+            raise HTTPException(status_code=409, detail="报告不属于当前有效批次")
+        if name == "acceptance.csv" and not acceptance_status(path)[0]:
+            raise HTTPException(status_code=409, detail="验收表不属于当前有效批次")
         file = safe_file(path, name)
         media = "text/markdown" if name.endswith(".md") else "text/csv"
         return FileResponse(file, media_type=media, filename=name)

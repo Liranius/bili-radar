@@ -1389,6 +1389,8 @@ def test_stop_history_write_failure_keeps_stop(monkeypatch):
         final = _wait(client, resumed.json()["task"]["task_id"])
         assert final["status"] == "failed"
         assert (run.path / "discovery" / "stopped.json").is_file()
+        assert len(history_writes) == 1
+        assert "stopped-history" in history_writes[0]
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

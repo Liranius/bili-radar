@@ -8,6 +8,8 @@ const detail = ref<any>(null)
 const loading = ref(true)
 const error = ref('')
 const activeTab = ref<'analysis' | 'transcript' | 'evidence'>('analysis')
+const claimTypeLabels: Record<string, string> = { title_claim: '标题断言', non_title_claim: '正文断言' }
+const roleLabels: Record<string, string> = { hook: '开场钩子', setup: '背景铺垫', build: '展开论证', payoff: '结论/爆点', transition: '过渡' }
 const runId = computed(() => String(route.params.runId))
 const bvid = computed(() => String(route.params.bvid))
 let requestSeq = 0
@@ -101,7 +103,7 @@ function evidenceAnchor(ev: any): { page: number; start: number } | null {
 
       <div class="video-layout">
         <section class="panel media-panel">
-          <div class="panel-head"><h2>媒体与文稿</h2><span class="pill">W2 音频联动</span></div>
+          <div class="panel-head"><h2>媒体与文稿</h2><span class="pill">音频与文稿</span></div>
           <div class="cover-wide">
             <img v-if="detail.video.cover_url" :src="detail.video.cover_url" alt="" />
             <div v-else class="cover placeholder">无封面</div>
@@ -137,13 +139,13 @@ function evidenceAnchor(ev: any): { page: number; start: number } | null {
           </div>
           <div v-else class="analysis-summary">
             <div v-if="hook" class="hook-card">
-              <span class="eyebrow">Hook · {{ hook.evidence_id }}</span>
+              <span class="eyebrow">开场钩子 · {{ hook.evidence_id }}</span>
               <p>“{{ hook.quote }}”</p>
               <small>{{ hook.why }}</small>
             </div>
             <div v-if="!claims.length" class="state empty">该视频尚无通过校验的分析。</div>
             <article v-for="(claim, i) in claims" :key="i" class="claim-card">
-              <div class="claim-meta"><span class="pill">{{ claim.claim_type }}</span><code>{{ claim.evidence_id }}</code><span v-if="claim.verification === 'verified'" class="ok">已回查</span></div>
+              <div class="claim-meta"><span class="pill">{{ claimTypeLabels[claim.claim_type] || claim.claim_type }}</span><code>{{ claim.evidence_id }}</code><span v-if="claim.verification === 'verified'" class="ok">已回查</span></div>
               <blockquote>{{ claim.quote }}</blockquote>
               <p class="muted">{{ claim.why }}</p>
               <button v-if="claim.time_anchor" class="anchor-link" @click="seek(Number(claim.time_anchor.page || 1), Number(claim.time_anchor.start_s))">定位 P{{ claim.time_anchor.page }} · {{ claim.time_anchor.start_s }}–{{ claim.time_anchor.end_s }}s</button>
@@ -154,7 +156,7 @@ function evidenceAnchor(ev: any): { page: number; start: number } | null {
         <aside class="panel side-panel">
           <div class="panel-head"><h2>评分与结构</h2></div>
           <div class="score-grid">
-            <div><span>Hook</span><strong>{{ detail.analysis?.scores?.hook ?? '—' }}</strong></div>
+            <div><span>开场钩子</span><strong>{{ detail.analysis?.scores?.hook ?? '—' }}</strong></div>
             <div><span>结构</span><strong>{{ detail.analysis?.scores?.structure ?? '—' }}</strong></div>
             <div><span>证据</span><strong>{{ detail.analysis?.scores?.evidence ?? '—' }}</strong></div>
             <div><span>情绪</span><strong>{{ detail.analysis?.scores?.emotion ?? '—' }}</strong></div>
@@ -164,7 +166,7 @@ function evidenceAnchor(ev: any): { page: number; start: number } | null {
           <div v-if="structure.length">
             <h3>结构</h3>
             <div v-for="(block, i) in structure" :key="i" class="structure-row">
-              <span class="pill">{{ block.role }}</span>
+              <span class="pill">{{ roleLabels[block.role] || block.role }}</span>
               <p>{{ block.summary }}</p>
               <small>P{{ block.page }} · {{ block.start_s }}–{{ block.end_s }}s</small>
             </div>

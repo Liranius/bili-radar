@@ -1,12 +1,28 @@
 # bili-radar
 
-B站热门视频爆点分析工具。Phase 0/1/2 已签收（发现 → 采集 → 分析 → 报告），当前进入 **v0.1 文稿能力**：本地 ASR 生成带分 P 与时间戳的文稿，让爆点结论能回查到原句。
+B站热门视频爆点分析工具。Phase 0/1/2 已签收（发现 → 采集 → 分析 → 报告），Phase 3 本地 Web GUI 首版 W1–W4 已签收：任务创建、后台执行、Agent 交接、报告与选题均已可用。
 
 设计文档见 [docs/DESIGN-v0.md](docs/DESIGN-v0.md)，验收用例见 [docs/ACCEPTANCE-v0.md](docs/ACCEPTANCE-v0.md)，阶段记录见 `docs/PHASE*-ACCEPTANCE.md`。
 
 
 
-## Web GUI（W1 只读工作台）
+## Web GUI（本地研究工作台）
+
+```bash
+python -m pip install -e '.[web]'
+bili-radar web
+```
+
+打开终端输出的本地地址（带 token）。工作台包含：
+
+- **研究任务**：新建关键词/排行榜研究，查看历史运行与下一步建议；
+- **运行详情**：查看进度、视频列表和质量检查项；
+- **复核中心**：文稿、证据、语言/质量人工复核与 A8-L；
+- **Agent 交接**：生成任务书、收集校验、生成报告、维护选题清单和导出。
+
+界面内的“使用说明”提供流程和术语表；体验改版记录见 [docs/WEB-GUI-UX.md](docs/WEB-GUI-UX.md)，验收基线见 [docs/WEB-GUI-W4.md](docs/WEB-GUI-W4.md)。
+
+## Web GUI 入口（历史说明）
 
 ```bash
 python -m pip install -e '.[web]'

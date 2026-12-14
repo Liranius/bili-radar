@@ -334,15 +334,15 @@ watch(() => [route.params.runId, route.params.bvid], async () => {
 
       <section class="a8l-summary">
         <div class="a8l-main">
-          <span class="eyebrow">A8-L 语言型样本</span>
+          <span class="eyebrow">语言样本复核（A8-L）</span>
           <strong>{{ a8l?.numerator ?? '—' }}/{{ a8l?.denominator ?? '—' }}</strong>
           <span class="pill" :class="a8l?.status === 'pass' ? 'good' : a8l?.status === 'not_applicable' ? 'warn' : 'bad'">
             {{ statusLabel[a8l?.status] || a8l?.status || '—' }}
           </span>
         </div>
         <div class="a8l-counts">
-          <span>L {{ a8l?.counts?.L ?? '—' }}</span><span>M {{ a8l?.counts?.M ?? '—' }}</span>
-          <span>N {{ a8l?.counts?.N ?? '—' }}</span><span>U {{ a8l?.counts?.U ?? '—' }}</span>
+          <span title="语言为主">语言为主 {{ a8l?.counts?.L ?? '—' }}</span><span title="语言+非语言">混合 {{ a8l?.counts?.M ?? '—' }}</span>
+          <span title="非语言">非语言 {{ a8l?.counts?.N ?? '—' }}</span><span title="待确认">待确认 {{ a8l?.counts?.U ?? '—' }}</span>
           <span v-if="a8l?.ratio !== undefined">比例 {{ Math.round((a8l.ratio || 0) * 100) }}% · 门槛 {{ Math.round((a8l.target || 0.7) * 100) }}%</span>
         </div>
         <p v-if="a8l?.reasons?.length" class="muted small">{{ a8l.reasons.join('；') }}</p>
@@ -362,7 +362,7 @@ watch(() => [route.params.runId, route.params.bvid], async () => {
               <span class="pill" :class="row.quality_current_status === 'pass' ? 'good' : row.quality_current_status === 'fail' ? 'bad' : 'warn'">
                 {{ row.quality_current_status === 'pending' && row.quality ? '待复核' : (row.quality_current_status || '—') }}
               </span>
-              <span v-if="row.language_stale || row.quality_stale" class="pill bad">stale</span>
+              <span v-if="row.language_stale || row.quality_stale" class="pill bad">复核已过期</span>
             </RouterLink>
           </div>
         </section>

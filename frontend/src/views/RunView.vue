@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { a8lLabel, api, fmtDuration, fmtNumber, type RunSummary, type VideoRow } from '../api'
+import { METRIC_LABELS, STAGE_LABELS, formatDateTime, runSteps, workflowGuide } from '../ui'
 
 const route = useRoute()
 const run = ref<RunSummary | null>(null)
@@ -25,6 +26,8 @@ const filtered = computed(() => videos.value.filter((row) => {
     || (filter.value === 'awaiting' && !row.analysis)
     || (filter.value === 'failed' && row.degraded.length)
     || (filter.value === 'transcript' && row.transcript_state !== 'ok')
+    || (filter.value === 'review' && row.review_status !== 'done')
+    || (filter.value === 'invalid' && row.analysis_state === 'invalid')
   const q = query.value.trim().toLowerCase()
   return okFilter && (!q || row.title.toLowerCase().includes(q) || row.bvid.toLowerCase().includes(q))
 }))
@@ -62,10 +65,20 @@ function stageStatus(stage: unknown) {
 const coverageText = computed(() => {
   const c = (run.value?.coverage || {}) as Record<string, any>
   if (run.value?.mode === 'keyword') {
-    return `${c.value ?? '—'} / ${c.stop_reason ?? '—'} · 候选 ${c.candidate_count ?? '—'} · 入选 ${c.selected_count ?? run.value?.counts.videos ?? '—'}${c.platform_truncated ? ' · 平台截断' : ''}`
+    return `候选 ${c.candidate_count ?? '—'} 条，入选 ${c.selected_count ?? run.value?.counts.videos ?? '—'} 条${c.platform_truncated ? '（平台结果可能被截断）' : ''}`
   }
-  return `${c.value ?? '—'} / ${c.stop_reason ?? '—'} · 返回 ${c.returned ?? '—'} · 候选 ${c.candidate_count ?? '—'} · 入选 ${c.selected_count ?? '—'}`
+  return `返回 ${c.returned ?? '—'} 条，入选 ${c.selected_count ?? '—'} 条`
 })
+const guide = computed(() => run.value ? workflowGuide(run.value) : null)
+const steps = computed(() => run.value ? runSteps(run.value) : [])
+const metricItems = computed(() => run.value ? [
+  { key: 'a1', label: '基础信息', value: `${run.value.metrics.a1}/${run.value.metrics.videos}` },
+  { key: 'a2', label: '互动信号', value: `${run.value.metrics.a2}/${run.value.metrics.videos}` },
+  { key: 'a3', label: '内容结构', value: `${run.value.metrics.a3}/${run.value.metrics.a3_total}` },
+  { key: 'a4', label: '证据回查', value: `${run.value.metrics.a4}/${run.value.metrics.videos}` },
+  { key: 'a8', label: '可用文稿', value: `${run.value.metrics.a8}/${run.value.metrics.videos}` },
+  { key: 'a8l', label: '语言复核', value: a8l.value?.applicable ? `${a8l.value.numerator}/${a8l.value.denominator}` : '不适用' },
+] : [])
 </script>
 
 <template>
@@ -81,29 +94,40 @@ const coverageText = computed(() => {
           <p class="muted mono">{{ run.run_id }}</p>
         </div>
         <div class="actions">
+          <RouterLink v-if="guide" class="btn" :to="guide.nextTo">{{ guide.nextLabel }}</RouterLink>
           <RouterLink class="btn ghost" :to="`/runs/${runId}/reviews`">复核中心</RouterLink>
-        <RouterLink class="btn ghost" :to="`/runs/${runId}/agent`">Agent 交接</RouterLink>
-          <RouterLink v-if="run.report_valid" class="btn" :to="`/runs/${runId}/report`">查看报告</RouterLink>
-          <span v-else-if="run.has_report" class="pill warn">报告过期，等待重新生成</span>
+          <RouterLink class="btn ghost" :to="`/runs/${runId}/agent`">Agent 交接</RouterLink>
+          <RouterLink v-if="run.report_valid && guide?.nextLabel !== '查看报告'" class="btn ghost" :to="`/runs/${runId}/report`">查看报告</RouterLink>
           <button class="btn ghost" @click="load">刷新</button>
         </div>
       </header>
 
+      <section v-if="guide" class="notice" :class="guide.tone === 'good' ? 'ok' : 'warn'">
+        <strong>当前建议：{{ guide.nextLabel }}</strong>
+        <span>{{ guide.desc }}</span>
+      </section>
+
+      <section class="workflow-steps" aria-label="研究进度">
+        <div v-for="step in steps" :key="step.key" class="workflow-step" :class="step.state">
+          <span class="step-dot">{{ step.state === 'done' ? '✓' : step.state === 'current' ? '进行中' : '待开始' }}</span>
+          <strong>{{ step.label }}</strong>
+        </div>
+      </section>
+
       <section class="summary-strip">
-        <div><span>快照</span><strong>{{ run.snapshot_at || '—' }}</strong></div>
-        <div><span>覆盖</span><strong>{{ coverageText }}</strong></div>
-        <div><span>批次</span><strong>{{ run.workflow }}</strong></div>
-        <div><span>请求</span><strong>见首页预算</strong></div>
+        <div><span>快照时间</span><strong>{{ formatDateTime(run.snapshot_at) }}</strong></div>
+        <div><span>数据覆盖</span><strong>{{ coverageText }}</strong></div>
+        <div><span>当前阶段</span><strong>{{ guide?.label }}</strong></div>
+        <div><span>下一步</span><strong>{{ guide?.nextLabel }}</strong></div>
       </section>
 
       <section class="metric-row">
-        <div class="metric"><span>A1 元数据</span><strong>{{ run.metrics.a1 }}/{{ run.metrics.videos }}</strong></div>
-        <div class="metric"><span>A2 信号</span><strong>{{ run.metrics.a2 }}/{{ run.metrics.videos }}</strong></div>
-        <div class="metric"><span>A3 结构</span><strong>{{ run.metrics.a3 }}/{{ run.metrics.a3_total }}</strong><small v-if="run.metrics.a3_total === 0">暂无可判定结果</small></div>
-        <div class="metric"><span>A4 证据</span><strong>{{ run.metrics.a4 }}/{{ run.metrics.videos }}</strong></div>
-        <div class="metric"><span>A8 文稿</span><strong>{{ run.metrics.a8 }}/{{ run.metrics.videos }}</strong></div>
-        <div class="metric hint"><span>A8-L</span><strong v-if="a8l?.applicable">{{ a8l.numerator }}/{{ a8l.denominator }}</strong><strong v-else>{{ a8l ? "不适用" : (run ? a8lLabel(run) : "—") }}</strong><small v-if="a8l?.applicable">{{ a8l.status }}</small></div>
+        <div v-for="item in metricItems" :key="item.key" class="metric" :title="METRIC_LABELS[item.key]?.help">
+          <span>{{ item.label }} <b class="help-dot">?</b></span>
+          <strong>{{ item.value }}</strong>
+        </div>
       </section>
+      <p class="muted small">这些是质量检查项：数值表示该检查通过的视频数。悬停可查看含义。</p>
 
       <section class="section">
         <div class="section-head">
@@ -115,13 +139,15 @@ const coverageText = computed(() => {
               <option value="awaiting">待分析</option>
               <option value="failed">有缺失</option>
               <option value="transcript">文稿未达标</option>
+              <option value="invalid">校验失败</option>
+              <option value="review">待复核</option>
             </select>
           </div>
         </div>
         <div v-if="!filtered.length" class="state empty">没有匹配的视频</div>
         <div v-else class="table-wrap">
           <table class="video-table">
-            <thead><tr><th>#</th><th>视频</th><th>播放</th><th>时长</th><th>文稿</th><th>分析</th><th>复核</th></tr></thead>
+            <thead><tr><th>#</th><th>视频</th><th>播放</th><th>时长</th><th title="文稿是否足够支持证据核验">文稿</th><th title="证据分析是否通过校验">分析</th><th title="人工复核进度">复核</th></tr></thead>
             <tbody>
               <tr v-for="row in filtered" :key="row.bvid">
                 <td class="rank">{{ row.rank }}</td>
@@ -151,14 +177,17 @@ const coverageText = computed(() => {
       </section>
 
       <section class="section">
-        <div class="section-head"><h2>阶段与执行</h2></div>
-        <div class="stage-row">
-          <div v-for="(stage, name) in run.stages" :key="name" class="stage">
-            <span>{{ name }}</span>
-            <strong>{{ stageStatus(stage) }}</strong>
+        <details class="details-panel">
+          <summary>运行详情与技术信息</summary>
+          <div class="stage-row">
+            <div v-for="(stage, name) in run.stages" :key="name" class="stage">
+              <span>{{ STAGE_LABELS[String(name)] || name }}</span>
+              <strong>{{ stageStatus(stage) }}</strong>
+            </div>
+            <div v-if="!Object.keys(run.stages).length" class="muted">该旧运行没有阶段摘要，按产物展示。</div>
           </div>
-          <div v-if="!Object.keys(run.stages).length" class="muted">该旧运行没有阶段摘要，按产物展示。</div>
-        </div>
+          <p class="muted small">运行标识：<code>{{ run.run_id }}</code></p>
+        </details>
       </section>
     </template>
   </div>

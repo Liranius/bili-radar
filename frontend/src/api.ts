@@ -93,7 +93,7 @@ export function fmtNumber(value: number | null | undefined): string {
 export function a8lLabel(run: RunSummary): string {
   const value = run.metrics?.a8l as any
   if (!value || value.status === 'not_applicable' || !value.applicable) return '不适用'
-  if (value.status === 'not_integrated') return 'W2 接入'
+  if (value.status === 'not_integrated') return '待复核'
   if (value.numerator !== undefined && value.denominator !== undefined) {
     return `${value.numerator}/${value.denominator}`
   }

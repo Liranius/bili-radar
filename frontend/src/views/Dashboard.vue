@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
-import { a8lLabel, api, type RunSummary, type TaskSummary } from '../api'
+import { api, fmtNumber, type RunSummary, type TaskSummary } from '../api'
+import { formatDateTime, runTitle, statusToneClass, workflowGuide } from '../ui'
 
 type Response = { runs: RunSummary[]; budget: { used: number; daily_limit: number; remaining: number; stopped: boolean; stop_reason: string | null } }
 type TaskResponse = { task: TaskSummary; run_id?: string }
@@ -16,6 +17,9 @@ let idempotencyKey = ''
 const form = reactive({ mode: 'keyword' as 'keyword' | 'ranking', keyword: '', days: 30, limit: 10, rid: 0 })
 const active = computed(() => task.value && ['queued', 'running', 'canceling'].includes(task.value.status))
 const taskResult = computed(() => (task.value?.result || {}) as any)
+const reportCount = computed(() => data.value ? data.value.runs.filter((r) => r.has_report && r.report_valid).length : 0)
+const pendingCount = computed(() => data.value ? data.value.runs.reduce((n, r) => n + Number(r.counts.pending || 0), 0) : 0)
+const taskStatusLabel: Record<string, string> = { queued: '排队中', running: '进行中', canceling: '取消中', canceled: '已取消', succeeded: '已完成', failed: '失败', interrupted: '已中断' }
 
 async function load() {
   loading.value = true
@@ -143,15 +147,16 @@ onUnmounted(closeSource)
   <div>
     <header class="page-head">
       <div>
-        <p class="eyebrow">M1–M4 已签收 · W3 任务执行</p>
-        <h1>研究任务中心</h1>
-        <p class="muted">新建关键词/排行榜研究 · 后台执行 discover → fetch → transcribe</p>
+        <p class="eyebrow">研究工作台</p>
+        <h1>从选题到报告</h1>
+        <p class="muted">创建研究，跟踪进度，继续未完成的分析与复核。</p>
       </div>
       <button class="btn ghost" @click="load">刷新</button>
     </header>
 
     <section v-if="data" class="panel create-panel">
-      <div class="panel-head"><h2>新建研究</h2><span class="muted">预算 {{ data.budget.used }}/{{ data.budget.daily_limit }}</span></div>
+      <div class="panel-head"><h2>开始一次新研究</h2><span class="muted">今日请求 {{ data.budget.used }}/{{ data.budget.daily_limit }}</span></div>
+      <p class="muted small">选一个主题或榜单，系统会后台发现候选、采集数据并生成文稿。每次最多 10 条视频。</p>
       <div class="create-row">
         <div class="choice-row">
           <button class="choice" :class="{ selected: form.mode === 'keyword' }" @click="form.mode = 'keyword'">关键词</button>
@@ -174,7 +179,7 @@ onUnmounted(closeSource)
     <section v-if="task" class="panel task-panel">
       <div class="panel-head">
         <h2>当前任务</h2>
-        <span class="pill" :class="task.status === 'succeeded' ? 'good' : ['failed', 'canceled'].includes(task.status) ? 'bad' : 'warn'">{{ task.status }}</span>
+        <span class="pill" :class="task.status === 'succeeded' ? 'good' : ['failed', 'canceled'].includes(task.status) ? 'bad' : 'warn'">{{ taskStatusLabel[task.status] || task.status }}</span>
       </div>
       <p class="mono small">{{ task.task_id }} · {{ task.run_id }}</p>
       <div class="progress-track"><div class="progress-bar" :style="{ width: `${Math.round((task.progress || 0) * 100)}%` }"></div></div>
@@ -208,10 +213,10 @@ onUnmounted(closeSource)
     </div>
     <template v-else-if="data">
       <section class="stats">
-        <div class="stat"><span>任务</span><strong>{{ data.runs.length }}</strong><small>历史运行</small></div>
+        <div class="stat"><span>研究运行</span><strong>{{ data.runs.length }}</strong><small>历史研究</small></div>
         <div class="stat"><span>今日请求</span><strong>{{ data.budget.used }}<em>/{{ data.budget.daily_limit }}</em></strong><small>{{ data.budget.stopped ? '已停止：' + data.budget.stop_reason : '剩余 ' + data.budget.remaining }}</small></div>
-        <div class="stat"><span>待分析</span><strong>{{ data.runs.reduce((n, r) => n + (r.counts.pending || 0), 0) }}</strong><small>W1 只读展示</small></div>
-        <div class="stat"><span>A8-L</span><strong class="muted-strong">W2</strong><small>复核模块已签收</small></div>
+        <div class="stat"><span>待处理分析</span><strong>{{ pendingCount }}</strong><small>等待 Agent 或校验</small></div>
+        <div class="stat"><span>有效报告</span><strong>{{ reportCount }}</strong><small>可直接查看</small></div>
       </section>
 
       <section class="section">
@@ -222,19 +227,23 @@ onUnmounted(closeSource)
         <div v-else class="run-list">
           <article v-for="run in data.runs" :key="run.run_id" class="run-card">
             <div class="run-main">
-              <div class="run-title-row"><span class="badge">{{ modeLabel(run) }}</span><code class="run-id">{{ run.run_id }}</code></div>
-              <h3>{{ run.mode === 'ranking' ? '排行榜快照研究' : String(run.query.keyword || '关键词研究') }}</h3>
-              <p class="muted">{{ coverageLabel(run) }} · {{ run.snapshot_at || run.created_at || '时间未知' }}</p>
+              <div class="run-title-row">
+                <span class="badge">{{ modeLabel(run) }}</span>
+                <span class="pill" :class="statusToneClass(workflowGuide(run).tone)">{{ workflowGuide(run).label }}</span>
+                <code class="run-id">{{ run.run_id }}</code>
+              </div>
+              <h3>{{ runTitle(run) }}</h3>
+              <p class="muted">{{ workflowGuide(run).desc }}</p>
               <div class="chips">
-                <span>视频 {{ run.counts.videos }}</span><span>通过 {{ run.counts.accepted }}</span>
-                <span>A1 {{ run.metrics.a1 }}/{{ run.metrics.videos }}</span><span>A4 {{ run.metrics.a4 }}/{{ run.metrics.videos }}</span>
-                <span>A8 {{ run.metrics.a8 }}/{{ run.metrics.videos }}</span><span class="warn">A8-L {{ a8lLabel(run) }}</span>
+                <span>视频 {{ run.counts.videos }}</span>
+                <span>已分析 {{ run.counts.accepted }}/{{ run.counts.videos }}</span>
+                <span>{{ formatDateTime(run.snapshot_at || run.created_at) }}</span>
+                <span v-if="(run.coverage as any).platform_truncated">平台结果可能被截断</span>
               </div>
             </div>
             <div class="run-actions">
-              <RouterLink class="btn" :to="`/runs/${run.run_id}`">打开</RouterLink>
-              <RouterLink v-if="run.has_report && run.report_valid" class="btn ghost" :to="`/runs/${run.run_id}/report`">报告</RouterLink>
-              <span v-else-if="run.has_report" class="pill warn">报告过期</span>
+              <RouterLink class="btn" :to="workflowGuide(run).nextTo">{{ workflowGuide(run).nextLabel }}</RouterLink>
+              <RouterLink class="btn ghost" :to="`/runs/${run.run_id}`">查看运行</RouterLink>
             </div>
           </article>
         </div>

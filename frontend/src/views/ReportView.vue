@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { a8lLabel, api, type RunSummary } from '../api'
+import { METRIC_LABELS } from '../ui'
 
 const route = useRoute()
 const run = ref<RunSummary | null>(null)
@@ -124,12 +125,12 @@ const blocks = computed<Block[]>(() => {
         <RouterLink class="btn ghost" :to="`/runs/${runId}/agent`">Agent 交接</RouterLink>
       </header>
       <section class="metric-row" v-if="run">
-        <div class="metric"><span>A1</span><strong>{{ run.metrics.a1 }}/{{ run.metrics.videos }}</strong></div>
-        <div class="metric"><span>A2</span><strong>{{ run.metrics.a2 }}/{{ run.metrics.videos }}</strong></div>
-        <div class="metric"><span>A3</span><strong>{{ run.metrics.a3 }}/{{ run.metrics.a3_total }}</strong><small v-if="run.metrics.a3_total === 0">暂无可判定结果</small></div>
-        <div class="metric"><span>A4</span><strong>{{ run.metrics.a4 }}/{{ run.metrics.videos }}</strong></div>
-        <div class="metric"><span>A8</span><strong>{{ run.metrics.a8 }}/{{ run.metrics.videos }}</strong></div>
-        <div class="metric hint"><span>A8-L</span><strong v-if="a8l?.applicable">{{ a8l.numerator }}/{{ a8l.denominator }}</strong><strong v-else>{{ a8l ? "不适用" : (run ? a8lLabel(run) : "—") }}</strong><small v-if="a8l?.applicable">{{ a8l.status }}</small></div>
+        <div class="metric"><span :title="METRIC_LABELS.a1.help">基础信息</span><strong>{{ run.metrics.a1 }}/{{ run.metrics.videos }}</strong></div>
+        <div class="metric"><span :title="METRIC_LABELS.a2.help">互动信号</span><strong>{{ run.metrics.a2 }}/{{ run.metrics.videos }}</strong></div>
+        <div class="metric"><span :title="METRIC_LABELS.a3.help">内容结构</span><strong>{{ run.metrics.a3 }}/{{ run.metrics.a3_total }}</strong><small v-if="run.metrics.a3_total === 0">暂无可判定结果</small></div>
+        <div class="metric"><span :title="METRIC_LABELS.a4.help">证据回查</span><strong>{{ run.metrics.a4 }}/{{ run.metrics.videos }}</strong></div>
+        <div class="metric"><span :title="METRIC_LABELS.a8.help">可用文稿</span><strong>{{ run.metrics.a8 }}/{{ run.metrics.videos }}</strong></div>
+        <div class="metric hint"><span :title="METRIC_LABELS.a8l.help">语言复核</span><strong v-if="a8l?.applicable">{{ a8l.numerator }}/{{ a8l.denominator }}</strong><strong v-else>{{ a8l ? "不适用" : (run ? a8lLabel(run) : "—") }}</strong><small v-if="a8l?.applicable">{{ a8l.status }}</small></div>
       </section>
       <div v-if="!hasReport" class="state error">
         <strong>报告尚未生成</strong>

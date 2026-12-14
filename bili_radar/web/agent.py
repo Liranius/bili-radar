@@ -134,10 +134,9 @@ def agent_status(run: Run, gui_dir: Path) -> dict[str, Any]:
     stage_collect = (manifest.get("stages") or {}).get("analyze_collect") or {}
     jobs_batch = str(last_jobs.get("batch") or "")
     collect_batch = str(last_collect.get("batch") or "")
-    stage_batch = str(stage_collect.get("jobs_batch") or stage_collect.get("batch") or "")
-    batch_valid = not (jobs_batch and stage_batch and jobs_batch != stage_batch)
-    if not batch_valid and not stage_batch and collect_batch:
-        batch_valid = not (jobs_batch and collect_batch != jobs_batch)
+    from ..batch import batch_state
+    _, stale = batch_state(run, manifest, has_jobs=(run.path / "analysis/jobs").exists())
+    batch_valid = not stale
     summary = {"accepted": 0, "rejected": 0, "insufficient": 0, "failed_claims": 0}
     accepted_list = stage_collect.get("accepted_bvids")
     if batch_valid:
@@ -158,7 +157,11 @@ def agent_status(run: Run, gui_dir: Path) -> dict[str, Any]:
         analyses = set()
         rejected = []
     else:
-        rejected = rejected if (summary["rejected"] or summary["insufficient"]) else []
+        ids = stage_collect.get("rejected_bvids")
+        if isinstance(ids, list):
+            rejected = [row for row in rejected if row["bvid"] in ids]
+        elif not summary["rejected"]:
+            rejected = []
     current_outputs = len(outputs)
     if not jobs:
         state = "jobs_missing"

@@ -83,10 +83,14 @@ async function curate(bvid: string, status: string, withNote = false) {
       ? noteRevisions.value[bvid]
       : agent.value?.curation?.[bvid]?.revision
     if (revision !== undefined && revision !== null) headers['If-Match'] = String(revision)
-    await api(`/api/runs/${runId.value}/curation/${bvid}`, {
+    const result = await api<any>(`/api/runs/${runId.value}/curation/${bvid}`, {
       method: 'PUT', body: JSON.stringify(body), headers,
     })
-    if (withNote) noteDirty.value[bvid] = false
+    if (withNote) {
+      noteDirty.value[bvid] = false
+    } else if (result?.record?.revision !== undefined) {
+      noteRevisions.value[bvid] = Number(result.record.revision)
+    }
     await load(true)
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)

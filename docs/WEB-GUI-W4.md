@@ -53,9 +53,11 @@
 - `tests/test_w4_browser_96310cd.py`：双窗口备注与批次摘要浏览器回归；
 - `tests/test_w4_review_56e1892.py`：审核方 10 条反向回归（入队后恢复标记、旧归档首次重跑）；
 - `tests/test_w4_browser_56e1892.py`：零版本草稿冲突、CLI 收集统计、跨批次异常隔离浏览器回归；
+- `tests/test_w4_review_e06ccb3.py`：当前批次拒收归属、缺批次旧归档、同窗口版本、空收集失败回归；
+- `tests/test_w4_browser_e06ccb3.py`：同窗口状态+备注与当前批次拒收明细浏览器回归；
 - `frontend/e2e/w4-agent.mjs`：Agent 页面与报告页面浏览器验收；
 - 复用 CLI `emit_jobs`/`collect`/`write_outputs`，任务执行记录写入同一 manifest；
-- 全套 pytest **415 passed, 1 skipped**；W4 API 5 项 + 审核方 19+15+14+10 条反向回归 + 三组浏览器回归全部通过；
+- 全套 pytest **420 passed, 1 skipped**；W4 API 5 项 + 审核方 19+15+14+10+4 条反向回归 + 四组浏览器回归全部通过；
 - W4 Playwright Agent/报告页面通过。
 
 ## 边界

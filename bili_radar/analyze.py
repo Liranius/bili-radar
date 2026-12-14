@@ -749,8 +749,6 @@ def _record_reanalysis(run: Run, bvid: str, old_bytes: bytes, old: dict,
 
 
 def collect(run: Run, *, log: Optional[EventLog] = None) -> dict:
-    from .artifacts import invalidate_legacy_artifacts
-    invalidate_legacy_artifacts(run)
     log = log or EventLog()
     jobs_exec = run.last_execution("analyze_jobs") or {}
     jobs_batch = str(jobs_exec.get("batch") or "")
@@ -759,6 +757,8 @@ def collect(run: Run, *, log: Optional[EventLog] = None) -> dict:
     files = sorted(out_dir.glob("*.json")) if out_dir.exists() else []
     if not files:
         raise RuntimeError(f"{out_dir} 里没有模型输出")
+    from .artifacts import invalidate_legacy_artifacts
+    invalidate_legacy_artifacts(run)
     videos = {str(v.get("bvid")): v for v in (run.read_json("videos.json", {}) or {}).get("videos") or []}
     schema = load_schema()
     jobs_dir = run.path / "analysis" / "jobs"
@@ -924,5 +924,5 @@ def collect(run: Run, *, log: Optional[EventLog] = None) -> dict:
     run.record_stage("analyze_collect", accepted=len(accepted), rejected=len(rejected),
                      insufficient=len(insufficient), failed_claims=failed_claims,
                      skipped_old_outputs=skipped_old, jobs_batch=jobs_batch,
-                     accepted_bvids=accepted)
+                     accepted_bvids=accepted, rejected_bvids=sorted(rejected_bvids))
     return summary

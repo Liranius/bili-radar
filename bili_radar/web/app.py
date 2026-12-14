@@ -536,8 +536,11 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
 
     @app.post("/api/runs/{run_id}/agent/emit-jobs")
     def emit_agent_jobs(run_id: str, payload: dict = Body(default={})) -> dict:
-        _, run = _w4_run(run_id)
+        path, run = _w4_run(run_id)
         with agent_lock(run):
+            if any((path / "discovery" / name).is_file() for name in
+                   ("stopped.json", "recovery-pending.json", "recovery-finalizing.json")):
+                raise HTTPException(status_code=409, detail="运行正在停止/恢复，不能进入分析交接")
             started = time.time()
             try:
                 summary = emit_jobs(run, limit=int(payload.get("limit") or 0),
@@ -545,6 +548,7 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
             except RuntimeError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from None
             batch = time.strftime("%Y%m%dT%H%M%S") + "-" + str(int(time.time() * 1000))[-4:]
+            run.write_json("analysis/jobs/index.json", summary)
             run.record_execution("analyze_jobs", time.time() - started,
                                  success=int(summary.get("count") or 0) > 0,
                                  accepted=int(summary.get("count") or 0),
@@ -554,8 +558,11 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
 
     @app.post("/api/runs/{run_id}/agent/collect")
     def collect_agent(run_id: str) -> dict:
-        _, run = _w4_run(run_id)
+        path, run = _w4_run(run_id)
         with agent_lock(run):
+            if any((path / "discovery" / name).is_file() for name in
+                   ("stopped.json", "recovery-pending.json", "recovery-finalizing.json")):
+                raise HTTPException(status_code=409, detail="运行正在停止/恢复，不能进入分析交接")
             started = time.time()
             last_jobs = run.last_execution("analyze_jobs") or {}
             batch = str(last_jobs.get("batch") or last_jobs.get("ended_at") or "")
@@ -573,23 +580,31 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
             try:
                 summary = collect(run)
             except RuntimeError as exc:
+                run.record_execution("analyze_collect", time.time() - started,
+                                     success=False, accepted=0, count=0, batch=batch,
+                                     accepted_bvids=[], failed_claims=0)
+                index.rebuild()
                 raise HTTPException(status_code=409, detail=str(exc)) from None
             accepted = int(summary.get("accepted") or 0)
             run.record_execution("analyze_collect", time.time() - started,
                                  success=accepted > 0, accepted=accepted,
                                  count=accepted, batch=batch,
+                                 accepted_bvids=summary.get("accepted_bvids") or [],
                                  failed_claims=int(summary.get("failed_claims") or 0))
             index.rebuild()
         return {"summary": summary, "agent": agent_status(run, gui_dir)}
 
     @app.post("/api/runs/{run_id}/report")
     def generate_report(run_id: str, payload: dict = Body(default={})) -> dict:
-        _, run = _w4_run(run_id)
+        path, run = _w4_run(run_id)
         formats = {str(item) for item in (payload.get("formats") or ["md"])}
         unknown = formats - {"md", "csv", "jsonl"}
         if unknown:
             raise HTTPException(status_code=400, detail=f"不支持的格式：{', '.join(sorted(unknown))}")
         with agent_lock(run):
+            if any((path / "discovery" / name).is_file() for name in
+                   ("stopped.json", "recovery-pending.json", "recovery-finalizing.json")):
+                raise HTTPException(status_code=409, detail="运行正在停止/恢复，不能进入分析交接")
             started = time.time()
             last_collect = run.last_execution("analyze_collect") or {}
             batch = str(last_collect.get("batch") or "")
@@ -666,37 +681,50 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
         run = _Run(path)
         if name in {"report.md", "acceptance.csv"}:
             return bool(artifact_status(path, name)[0])
-        if not artifact_status(path, "report.md")[0]:
-            return False
-        report = run.last_execution("report") or {}
         collect = run.last_execution("analyze_collect") or {}
-        if not report or not collect:
-            return False
-        report_batch = str(report.get("batch") or "")
+        executions = (run.read_json("manifest.json", {}) or {}).get("executions") or []
+        formatted = [entry for entry in executions
+                     if entry.get("stage") == "report" and entry.get("formats")]
+        report = formatted[-1] if formatted else {}
         collect_batch = str(collect.get("batch") or "")
-        if report_batch and collect_batch and report_batch != collect_batch:
+        jobs_batch = str((run.last_execution("analyze_jobs") or {}).get("batch") or "")
+        if not report and collect_batch and jobs_batch and collect_batch != jobs_batch:
             return False
-        formats = report.get("formats") or []
-        if formats and name == "summary.csv" and "csv" not in formats:
-            return False
-        if formats and name == "analysis.jsonl" and "jsonl" not in formats:
-            return False
+        if report:
+            report_batch = str(report.get("batch") or "")
+            collect_batch = str(collect.get("batch") or "")
+            jobs_batch = str((run.last_execution("analyze_jobs") or {}).get("batch") or "")
+            if report_batch and collect_batch and report_batch != collect_batch:
+                return False
+            if report_batch and jobs_batch and report_batch != jobs_batch:
+                return False
+            if collect_batch and jobs_batch and collect_batch != jobs_batch:
+                return False
+            formats = report.get("formats") or []
+            if name == "summary.csv" and "csv" not in formats:
+                return False
+            if name == "analysis.jsonl" and "jsonl" not in formats:
+                return False
         jobs = {p.name[:-len(".final.md")]
                 for p in (path / "analysis" / "jobs").glob("*.final.md")}
-        accepted = {bvid for bvid in jobs
-                    if (path / "analysis" / f"{bvid}.json").is_file()}
+        accepted_list = collect.get("accepted_bvids")
+        if isinstance(accepted_list, list):
+            accepted = {str(bvid) for bvid in accepted_list} & jobs
+        else:
+            accepted = {bvid for bvid in jobs
+                        if (path / "analysis" / f"{bvid}.json").is_file()}
         try:
             if name == "summary.csv":
                 import csv
                 with (path / "summary.csv").open(encoding="utf-8-sig", newline="") as handle:
-                    observed = {str(row.get("bvid") or "") for row in csv.DictReader(handle)}
+                    bvids = [str(row.get("bvid") or "") for row in csv.DictReader(handle)]
             else:
-                observed = {str(json.loads(line).get("bvid") or "")
-                            for line in (path / "analysis.jsonl").read_text(
-                                encoding="utf-8").splitlines() if line.strip()}
+                bvids = [str(json.loads(line).get("bvid") or "")
+                         for line in (path / "analysis.jsonl").read_text(
+                             encoding="utf-8").splitlines() if line.strip()]
         except (OSError, ValueError, KeyError):
             return False
-        return observed == accepted
+        return len(bvids) == len(set(bvids)) and set(bvids) == accepted
 
     @app.get("/api/runs/{run_id}/exports")
     def list_exports(run_id: str) -> dict:
@@ -719,7 +747,9 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
         if not _export_valid(path, name):
             raise HTTPException(status_code=409, detail="导出不属于当前有效批次")
         file = safe_file(path, name)
-        media = "text/markdown" if name.endswith(".md") else "text/csv"
+        media = ("text/markdown" if name.endswith(".md")
+                 else "application/x-ndjson" if name.endswith(".jsonl")
+                 else "text/csv")
         return FileResponse(file, media_type=media, filename=name)
 
     @app.get("/api/runs/{run_id}/acceptance")

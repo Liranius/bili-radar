@@ -47,9 +47,11 @@
 
 - `tests/test_web_w4.py`：M4 与 AI编程副本上的 Agent 状态、报告、导出、选题、生成任务书、收集校验与报告；
 - `tests/test_w4_review.py`：审核方 19 条反向回归（默认策略、批次/A6、交接状态、四类导出、运行保护、拒收语义、备注保留）；
+- `tests/test_w4_review_1035784.py`：审核方 15 条反向回归（等锁标记、失败重试 A6、预算口径、部分收集、独立格式导出、同 BV 新批次、重复行）；
+- `tests/test_w4_browser_1035784.py`：审核方浏览器完整闭环（重生成、拒收重试、JSONL 下载、备注回填与刷新）；
 - `frontend/e2e/w4-agent.mjs`：Agent 页面与报告页面浏览器验收；
 - 复用 CLI `emit_jobs`/`collect`/`write_outputs`，任务执行记录写入同一 manifest；
-- 全套 pytest **373 passed, 1 skipped**；W4 API 5 项 + 审核方 19 条反向回归全部通过；
+- 全套 pytest **389 passed, 1 skipped**；W4 API 5 项 + 审核方 19+15 条反向回归 + 浏览器回归全部通过；
 - W4 Playwright Agent/报告页面通过。
 
 ## 边界

@@ -18,15 +18,21 @@ def agent_lock(run: Run) -> _RunFileLock:
 def job_items(run: Run) -> list[dict]:
     jobs_dir = run.path / "analysis" / "jobs"
     items = []
+    index = run.read_json("analysis/jobs/index.json", {}) or {}
+    results = {str(item.get("bvid") or ""): item
+               for item in index.get("results") or []}
     for path in sorted(jobs_dir.glob("*.final.md")):
+        bvid = path.name[:-len(".final.md")]
         try:
             text = path.read_text(encoding="utf-8")
         except OSError:
             text = ""
         lines = [line for line in text.splitlines() if line.startswith("- [E")]
-        chars = sum(len(line.split(" | ", 1)[-1]) for line in lines)
-        items.append({"bvid": path.name[:-len(".final.md")],
-                      "evidence": len(lines), "chars": chars})
+        fallback_chars = sum(len(line.split(" | ", 1)[-1]) for line in lines)
+        item = results.get(bvid) or {}
+        items.append({"bvid": bvid,
+                      "evidence": int(item.get("evidence", len(lines))),
+                      "chars": int(item.get("chars", fallback_chars))})
     return items
 
 
@@ -115,7 +121,6 @@ def agent_status(run: Run, gui_dir: Path) -> dict[str, Any]:
     job_bvids = {item["bvid"] for item in jobs}
     outputs = output_items(run, job_bvids)
     rejected = rejected_items(run, job_bvids)
-    analyses = _analysis_bvids(run, job_bvids)
     q13_path = run.path / "analysis" / "q13-skipped.json"
     try:
         q13 = json.loads(q13_path.read_text(encoding="utf-8")) if q13_path.is_file() else []
@@ -123,6 +128,11 @@ def agent_status(run: Run, gui_dir: Path) -> dict[str, Any]:
         q13 = []
     last_jobs = run.last_execution("analyze_jobs") or {}
     last_collect = run.last_execution("analyze_collect") or {}
+    accepted_list = last_collect.get("accepted_bvids")
+    if isinstance(accepted_list, list):
+        analyses = {str(bvid) for bvid in accepted_list} & job_bvids
+    else:
+        analyses = _analysis_bvids(run, job_bvids)
     jobs_batch = str(last_jobs.get("batch") or "")
     collect_batch = str(last_collect.get("batch") or "")
     current_outputs = len(outputs)
@@ -134,10 +144,12 @@ def agent_status(run: Run, gui_dir: Path) -> dict[str, Any]:
         state = "partial_return"
     elif jobs_batch and collect_batch != jobs_batch:
         state = "collect_ready"
-    elif last_collect.get("success") is False:
-        state = "failed"
     elif rejected:
         state = "partial_rejected"
+    elif len(analyses) < current_outputs:
+        state = "collect_ready"
+    elif last_collect.get("success") is False:
+        state = "failed"
     elif analyses:
         state = "collected"
     else:

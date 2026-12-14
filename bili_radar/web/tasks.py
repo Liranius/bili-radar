@@ -661,6 +661,11 @@ class TaskManager:
             if task_id in self.cancelled or self._cancel_requested(task_id):
                 raise TaskCanceled()
             run = Run(self.runs_dir / task["run_id"])
+            if task["type"] in {"emit_jobs", "collect", "report"} and any(
+                    (run.path / "discovery" / name).is_file() for name in
+                    ("stopped.json", "recovery-pending.json", "recovery-finalizing.json")):
+                raise TaskStopped("stopped", "运行正在停止/恢复，不能进入分析交接",
+                                  result, phase="failed")
             stop_backup = None
             pending = False
             finalizing = False
@@ -1029,11 +1034,15 @@ class TaskManager:
                 raise RuntimeError("运行正在停止/恢复，不能进入分析交接")
             started = time.time()
             with agent_lock(run):
+                if any((run.path / "discovery" / name).is_file() for name in guards):
+                    client.close()
+                    raise RuntimeError("运行正在停止/恢复，不能进入分析交接")
                 self._phase(task_id, task["type"], 0.2)
                 if task["type"] == "emit_jobs":
                     summary = emit_jobs(run, strategy="hybrid")
                     total = int(summary.get("count") or 0)
                     batch = time.strftime("%Y%m%dT%H%M%S") + "-" + str(int(time.time() * 1000))[-4:]
+                    run.write_json("analysis/jobs/index.json", summary)
                     result.update(status="succeeded" if total else "partial", selected=total)
                     run.record_execution("analyze_jobs", time.time() - started,
                                          success=total > 0, accepted=total, count=total,
@@ -1051,7 +1060,13 @@ class TaskManager:
                             run.record_agent_wait(gap, started_at=str(last_jobs["ended_at"]),
                                                   ended_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                                                   batch=batch)
-                    summary = collect(run)
+                    try:
+                        summary = collect(run)
+                    except RuntimeError:
+                        run.record_execution("analyze_collect", time.time() - started,
+                                             success=False, accepted=0, count=0,
+                                             batch=batch, accepted_bvids=[], failed_claims=0)
+                        raise
                     total = int(summary.get("accepted") or 0)
                     rejected = len(summary.get("rejected_items") or [])
                     result.update(status="partial" if rejected else "succeeded",
@@ -1059,6 +1074,7 @@ class TaskManager:
                     run.record_execution("analyze_collect", time.time() - started,
                                          success=total > 0, accepted=total, count=total,
                                          batch=batch,
+                                         accepted_bvids=summary.get("accepted_bvids") or [],
                                          failed_claims=int(summary.get("failed_claims") or 0))
                 else:
                     last_collect = run.last_execution("analyze_collect") or {}

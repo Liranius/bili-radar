@@ -18,6 +18,9 @@ const labels: Record<string, string> = {
   partial_return: '部分返回', collect_ready: '可收集', collected: '已收集',
   partial_rejected: '部分拒收', failed: '失败',
 }
+const curationLabels: Record<string, string> = { shortlisted: '采用', hold: '暂存', rejected: '弃用' }
+const jobText = ref('')
+const jobBvid = ref('')
 const stateLabel = computed(() => labels[String(agent.value?.state || '')] || String(agent.value?.state || ''))
 let timer: ReturnType<typeof setInterval> | undefined
 
@@ -33,8 +36,10 @@ async function load() {
     agent.value = status
     videos.value = list.videos
     exports.value = files.exports
-    for (const item of agent.value.curation || {}) {
-      if (notes.value[item] === undefined) notes.value[item] = ''
+    for (const video of videos.value) {
+      if (notes.value[video.bvid] === undefined) {
+        notes.value[video.bvid] = String(agent.value.curation?.[video.bvid]?.note || '')
+      }
     }
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
@@ -83,6 +88,15 @@ async function curate(bvid: string, status: string, withNote = false) {
   }
 }
 
+async function openJob(bvid: string) {
+  jobBvid.value = bvid
+  try {
+    jobText.value = (await api<{ text: string }>(`/api/runs/${runId.value}/agent/jobs/${bvid}`)).text
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e)
+  }
+}
+
 watch(() => route.params.runId, () => {
   load()
   if (timer) clearInterval(timer)
@@ -115,7 +129,7 @@ onUnmounted(() => { if (timer) clearInterval(timer) })
 
       <section class="card">
         <div class="card-head"><h2>1. 生成任务书</h2><span class="pill">{{ stateLabel }}</span></div>
-        <p class="muted">任务书 {{ agent.jobs.count }} 份 · 返回 {{ agent.outputs.count }} 份 · 拒绝 {{ agent.rejected.count }} 份</p>
+        <p class="muted">任务书 {{ agent.jobs.count }} 份 · 返回 {{ agent.outputs.count }} 份 · 拒绝 {{ agent.rejected.count }} 份 · 通过 {{ agent.last_collect?.accepted ?? agent.analysis_count }} 份 · 引文失败 {{ agent.last_collect?.failed_claims ?? 0 }} 条</p>
         <button class="btn" :disabled="!!busy" @click="post('/agent/emit-jobs')">
           {{ busy.includes('emit') ? '生成中…' : '生成任务书' }}
         </button>
@@ -123,8 +137,13 @@ onUnmounted(() => { if (timer) clearInterval(timer) })
         <ul>
           <li v-for="job in agent.jobs.items" :key="job.bvid">
             <code>{{ job.bvid }}</code> · E {{ job.evidence }} · {{ job.chars }} 字符
+            <button class="btn tiny ghost" @click="openJob(job.bvid)">查看</button>
           </li>
         </ul>
+        <details v-if="jobText">
+          <summary>{{ jobBvid }} 任务书</summary>
+          <pre>{{ jobText }}</pre>
+        </details>
         <div v-if="agent.q13_skipped?.length" class="state warn">
           Q13 跳过 {{ agent.q13_skipped.length }} 条：
           <span v-for="item in agent.q13_skipped" :key="item.bvid">{{ item.bvid }}（{{ item.reason }}）</span>
@@ -167,7 +186,7 @@ onUnmounted(() => { if (timer) clearInterval(timer) })
         <ul>
           <li v-for="video in videos" :key="video.bvid">
             <code>{{ video.bvid }}</code> {{ video.title }}
-            <span v-if="agent.curation[video.bvid]" class="pill">{{ agent.curation[video.bvid].status }}</span>
+            <span v-if="agent.curation[video.bvid]" class="pill">{{ curationLabels[agent.curation[video.bvid].status] || agent.curation[video.bvid].status }}</span>
             <input v-model="notes[video.bvid]" placeholder="选题备注" />
             <button class="btn tiny" :disabled="!!busy" @click="curate(video.bvid, 'shortlisted')">采用</button>
             <button class="btn tiny ghost" :disabled="!!busy" @click="curate(video.bvid, 'hold')">暂存</button>

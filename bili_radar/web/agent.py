@@ -162,6 +162,7 @@ def agent_status(run: Run, gui_dir: Path) -> dict[str, Any]:
             rejected = [row for row in rejected if row["bvid"] in ids]
         elif not summary["rejected"]:
             rejected = []
+        summary["rejected"] = len(rejected)
     current_outputs = len(outputs)
     if not jobs:
         state = "jobs_missing"

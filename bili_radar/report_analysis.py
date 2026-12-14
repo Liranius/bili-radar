@@ -592,6 +592,8 @@ def build_stats(run: Run, *, persist_redactions: bool = True) -> dict:
     attempted = len(loaded["jobs"])
     rejected_count = len(loaded["rejected"])
     insufficient_count = len(loaded["insufficient"])
+    rejected_in_batch = rejected_count
+    insufficient_in_batch = insufficient_count
     accepted = len(analyses)
     # 有本轮的收集记录时，以收集记录为准（历史拒收文件保留，但不再计入）
     manifest = run.read_json("manifest.json", {}) or {}
@@ -601,13 +603,31 @@ def build_stats(run: Run, *, persist_redactions: bool = True) -> dict:
     use_collect = (bool(collect_stage) and has_batch and "rejected" in collect_stage
                    and not stale_batch)
     if use_collect:
-        rejected_count = int(collect_stage.get("rejected") or 0)
-        insufficient_count = int(collect_stage.get("insufficient") or 0)
+        job_ids = {item.name[:-len(".final.md")]
+                   for item in (run.path / "analysis" / "jobs").glob("*.final.md")}
+        rejected_ids = collect_stage.get("rejected_bvids")
+        insufficient_ids = collect_stage.get("insufficient_bvids")
+        if isinstance(rejected_ids, list):
+            rejected_count = len({str(v) for v in rejected_ids})
+            rejected_in_batch = len({str(v) for v in rejected_ids} & job_ids)
+        else:
+            rejected_count = sum(1 for item in loaded["rejected"]
+                                 if getattr(item, "stem", str(item)) in job_ids)
+            rejected_in_batch = rejected_count
+        if isinstance(insufficient_ids, list):
+            insufficient_count = len({str(v) for v in insufficient_ids})
+            insufficient_in_batch = len({str(v) for v in insufficient_ids} & job_ids)
+        else:
+            insufficient_count = sum(1 for item in loaded["insufficient"]
+                                     if getattr(item, "stem", str(item)) in job_ids)
+            insufficient_in_batch = insufficient_count
     elif stale_batch:
         # 任务书已换新批次但尚未收集：上一批的拒收/不足/失败计数不适用
         rejected_count = 0
         insufficient_count = 0
-    pending = max(0, attempted - accepted - rejected_count - insufficient_count)
+        rejected_in_batch = 0
+        insufficient_in_batch = 0
+    pending = max(0, attempted - accepted - rejected_in_batch - insufficient_in_batch)
     unattempted = max(0, len(videos) - attempted)
     failing_quotes = 0
     for path in loaded["insufficient"]:

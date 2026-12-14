@@ -924,5 +924,6 @@ def collect(run: Run, *, log: Optional[EventLog] = None) -> dict:
     run.record_stage("analyze_collect", accepted=len(accepted), rejected=len(rejected),
                      insufficient=len(insufficient), failed_claims=failed_claims,
                      skipped_old_outputs=skipped_old, jobs_batch=jobs_batch,
-                     accepted_bvids=accepted, rejected_bvids=sorted(rejected_bvids))
+                     accepted_bvids=accepted, rejected_bvids=sorted(rejected_bvids),
+                     insufficient_bvids=sorted(insufficient))
     return summary

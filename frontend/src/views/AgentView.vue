@@ -79,18 +79,16 @@ async function curate(bvid: string, status: string, withNote = false) {
     const body: Record<string, string> = { status }
     if (withNote) body.note = notes.value[bvid] ?? ''
     const headers: Record<string, string> = {}
-    const revision = withNote
-      ? noteRevisions.value[bvid]
-      : agent.value?.curation?.[bvid]?.revision
-    if (revision !== undefined && revision !== null) headers['If-Match'] = String(revision)
+    // 状态与备注共享草稿版本；只有服务端接受该版本后才推进。
+    const revision = noteRevisions.value[bvid] ?? 0
+    headers['If-Match'] = String(revision)
     const result = await api<any>(`/api/runs/${runId.value}/curation/${bvid}`, {
       method: 'PUT', body: JSON.stringify(body), headers,
     })
-    if (withNote) {
-      noteDirty.value[bvid] = false
-    } else if (result?.record?.revision !== undefined) {
+    if (result?.record?.revision !== undefined) {
       noteRevisions.value[bvid] = Number(result.record.revision)
     }
+    if (withNote) noteDirty.value[bvid] = false
     await load(true)
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)

@@ -13,6 +13,8 @@ const busy = ref('')
 const error = ref('')
 const message = ref('')
 const notes = ref<Record<string, string>>({})
+const noteRevisions = ref<Record<string, number>>({})
+const noteDirty = ref<Record<string, boolean>>({})
 const labels: Record<string, string> = {
   jobs_missing: '待生成任务书', awaiting_agent: '等待 Agent 返回',
   partial_return: '部分返回', collect_ready: '可收集', collected: '已收集',
@@ -24,8 +26,8 @@ const jobBvid = ref('')
 const stateLabel = computed(() => labels[String(agent.value?.state || '')] || String(agent.value?.state || ''))
 let timer: ReturnType<typeof setInterval> | undefined
 
-async function load() {
-  loading.value = true
+async function load(silent = false) {
+  if (!silent) loading.value = true
   error.value = ''
   try {
     const [status, list, files] = await Promise.all([
@@ -37,14 +39,16 @@ async function load() {
     videos.value = list.videos
     exports.value = files.exports
     for (const video of videos.value) {
-      if (notes.value[video.bvid] === undefined) {
-        notes.value[video.bvid] = String(agent.value.curation?.[video.bvid]?.note || '')
+      const record = agent.value.curation?.[video.bvid]
+      if (!noteDirty.value[video.bvid]) {
+        notes.value[video.bvid] = String(record?.note || '')
+        noteRevisions.value[video.bvid] = Number(record?.revision || 0)
       }
     }
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
 }
 
@@ -75,16 +79,26 @@ async function curate(bvid: string, status: string, withNote = false) {
     const body: Record<string, string> = { status }
     if (withNote) body.note = notes.value[bvid] ?? ''
     const headers: Record<string, string> = {}
-    const revision = agent.value?.curation?.[bvid]?.revision
+    const revision = withNote
+      ? noteRevisions.value[bvid]
+      : agent.value?.curation?.[bvid]?.revision
     if (revision) headers['If-Match'] = String(revision)
     await api(`/api/runs/${runId.value}/curation/${bvid}`, {
       method: 'PUT', body: JSON.stringify(body), headers,
     })
-    await load()
+    if (withNote) noteDirty.value[bvid] = false
+    await load(true)
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
     busy.value = ''
+  }
+}
+
+function markDirty(bvid: string) {
+  noteDirty.value[bvid] = true
+  if (noteRevisions.value[bvid] === undefined) {
+    noteRevisions.value[bvid] = Number(agent.value?.curation?.[bvid]?.revision || 0)
   }
 }
 
@@ -101,7 +115,7 @@ watch(() => route.params.runId, () => {
   load()
   if (timer) clearInterval(timer)
   timer = setInterval(() => {
-    if (['awaiting_agent', 'partial_return'].includes(agent.value?.state)) load()
+    load(true)
   }, 3000)
 }, { immediate: true })
 onUnmounted(() => { if (timer) clearInterval(timer) })
@@ -111,7 +125,7 @@ onUnmounted(() => { if (timer) clearInterval(timer) })
   <div>
     <div class="crumbs"><RouterLink to="/">研究任务</RouterLink> / <RouterLink :to="`/runs/${runId}`">运行</RouterLink> / <span>Agent 交接</span></div>
     <div v-if="loading" class="state loading">正在读取交接状态…</div>
-    <div v-else-if="error && !agent" class="state error"><strong>无法读取</strong><p>{{ error }}</p><button class="btn" @click="load">重试</button></div>
+    <div v-else-if="error && !agent" class="state error"><strong>无法读取</strong><p>{{ error }}</p><button class="btn" @click="load()">重试</button></div>
     <template v-else>
       <header class="page-head">
         <div>
@@ -129,7 +143,7 @@ onUnmounted(() => { if (timer) clearInterval(timer) })
 
       <section class="card">
         <div class="card-head"><h2>1. 生成任务书</h2><span class="pill">{{ stateLabel }}</span></div>
-        <p class="muted">任务书 {{ agent.jobs.count }} 份 · 返回 {{ agent.outputs.count }} 份 · 拒绝 {{ agent.rejected.count }} 份 · 通过 {{ agent.last_collect?.accepted ?? agent.analysis_count }} 份 · 引文失败 {{ agent.last_collect?.failed_claims ?? 0 }} 条</p>
+        <p class="muted">任务书 {{ agent.jobs.count }} 份 · 返回 {{ agent.outputs.count }} 份 · 拒绝 {{ agent.rejected.count }} 份 · 通过 {{ agent.analysis_count }} 份 · 素材不足 {{ agent.last_collect?.insufficient ?? 0 }} 份 · 引文失败 {{ agent.last_collect?.failed_claims ?? 0 }} 条</p>
         <button class="btn" :disabled="!!busy" @click="post('/agent/emit-jobs')">
           {{ busy.includes('emit') ? '生成中…' : '生成任务书' }}
         </button>
@@ -164,6 +178,10 @@ onUnmounted(() => { if (timer) clearInterval(timer) })
           <li v-for="item in agent.rejected.items" :key="item.bvid">
             <code>{{ item.bvid }}</code>
             <span>{{ (item.data.issues || []).map((i: any) => i.message).join('；') }}</span>
+            <details>
+              <summary>查看拒收 JSON</summary>
+              <pre>{{ JSON.stringify(item.data, null, 2) }}</pre>
+            </details>
           </li>
         </ul>
       </section>
@@ -187,7 +205,7 @@ onUnmounted(() => { if (timer) clearInterval(timer) })
           <li v-for="video in videos" :key="video.bvid">
             <code>{{ video.bvid }}</code> {{ video.title }}
             <span v-if="agent.curation[video.bvid]" class="pill">{{ curationLabels[agent.curation[video.bvid].status] || agent.curation[video.bvid].status }}</span>
-            <input v-model="notes[video.bvid]" placeholder="选题备注" />
+            <input v-model="notes[video.bvid]" placeholder="选题备注" @input="markDirty(video.bvid)" />
             <button class="btn tiny" :disabled="!!busy" @click="curate(video.bvid, 'shortlisted')">采用</button>
             <button class="btn tiny ghost" :disabled="!!busy" @click="curate(video.bvid, 'hold')">暂存</button>
             <button class="btn tiny ghost" :disabled="!!busy" @click="curate(video.bvid, 'rejected')">弃用</button>

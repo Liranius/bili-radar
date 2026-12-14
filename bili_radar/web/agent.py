@@ -30,9 +30,11 @@ def job_items(run: Run) -> list[dict]:
         lines = [line for line in text.splitlines() if line.startswith("- [E")]
         fallback_chars = sum(len(line.split(" | ", 1)[-1]) for line in lines)
         item = results.get(bvid) or {}
+        evidence = run.read_json(f"evidence/{bvid}.json", {}) or {}
+        evidence_chars = int((evidence.get("stats") or {}).get("chars") or 0)
         items.append({"bvid": bvid,
                       "evidence": int(item.get("evidence", len(lines))),
-                      "chars": int(item.get("chars", fallback_chars))})
+                      "chars": int(item.get("chars", evidence_chars or fallback_chars))})
     return items
 
 
@@ -128,13 +130,18 @@ def agent_status(run: Run, gui_dir: Path) -> dict[str, Any]:
         q13 = []
     last_jobs = run.last_execution("analyze_jobs") or {}
     last_collect = run.last_execution("analyze_collect") or {}
+    stage_collect = (run.read_json("manifest.json", {}) or {}).get("stages", {}).get("analyze_collect") or {}
     accepted_list = last_collect.get("accepted_bvids")
+    if not isinstance(accepted_list, list):
+        accepted_list = stage_collect.get("accepted_bvids")
     if isinstance(accepted_list, list):
         analyses = {str(bvid) for bvid in accepted_list} & job_bvids
     else:
         analyses = _analysis_bvids(run, job_bvids)
     jobs_batch = str(last_jobs.get("batch") or "")
     collect_batch = str(last_collect.get("batch") or "")
+    if jobs_batch and collect_batch and jobs_batch != collect_batch:
+        analyses = set()
     current_outputs = len(outputs)
     if not jobs:
         state = "jobs_missing"

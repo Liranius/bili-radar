@@ -28,9 +28,15 @@ await page.getByRole('button', { name: '收集校验' }).click()
 await page.waitForSelector('text=收集校验完成', { timeout: 30000 })
 await page.getByRole('button', { name: /生成报告/ }).click()
 await page.waitForSelector('text=报告已生成', { timeout: 30000 })
-await page.locator('button', { hasText: '采用' }).first().click()
+const [adoptResponse] = await Promise.all([
+  page.waitForResponse((response) => response.request().method() === 'PUT' && response.url().includes('/curation/')),
+  page.locator('button', { hasText: '采用' }).first().click(),
+])
+if (adoptResponse.status() !== 200) { console.error('adopt failed', adoptResponse.status()); process.exit(1) }
 await page.getByPlaceholder('选题备注').first().waitFor({ timeout: 10000 })
+await page.getByText('采用', { exact: true }).first().waitFor({ timeout: 10000 })
 await page.waitForFunction(() => !document.body.innerText.includes('正在读取交接状态'))
+await page.waitForFunction(() => !document.querySelector('button[disabled]'))
 await page.screenshot({ path: path.join(shots, 'agent.png'), fullPage: true })
 
 await page.goto(`${base}/?token=${encodeURIComponent(token)}#/runs/${runId}/report`, { waitUntil: 'networkidle' })

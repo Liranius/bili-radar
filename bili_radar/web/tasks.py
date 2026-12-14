@@ -607,6 +607,11 @@ class TaskManager:
         old = self.store.get(task_id)
         if not old:
             raise TaskError("任务不存在", "not_found", 404)
+        if old["type"] in {"emit_jobs", "collect", "report"}:
+            run_dir = self.runs_dir / old["run_id"]
+            if any((run_dir / "discovery" / name).is_file() for name in
+                   ("stopped.json", "recovery-pending.json", "recovery-finalizing.json")):
+                raise TaskError("运行正在停止/恢复，不能恢复分析交接任务", "conflict", 409)
         if old["status"] not in {"failed", "canceled", "interrupted"}:
             raise TaskError("只有失败/取消/中断任务可恢复", "conflict", 409)
         idem = key or hashlib.sha256(_json({"resume": task_id, "at": time.time()}).encode("utf-8")).hexdigest()
@@ -661,11 +666,18 @@ class TaskManager:
             if task_id in self.cancelled or self._cancel_requested(task_id):
                 raise TaskCanceled()
             run = Run(self.runs_dir / task["run_id"])
-            if task["type"] in {"emit_jobs", "collect", "report"} and any(
-                    (run.path / "discovery" / name).is_file() for name in
-                    ("stopped.json", "recovery-pending.json", "recovery-finalizing.json")):
-                raise TaskStopped("stopped", "运行正在停止/恢复，不能进入分析交接",
-                                  result, phase="failed")
+            if task["type"] in {"emit_jobs", "collect", "report"}:
+                if any((run.path / "discovery" / name).is_file() for name in
+                       ("stopped.json", "recovery-pending.json", "recovery-finalizing.json")):
+                    raise TaskStopped("stopped", "运行正在停止/恢复，不能进入分析交接",
+                                      result, phase="failed")
+                if self.store.finish(task_id, "succeeded", "done", result=result,
+                                     worker_id=self.worker_id):
+                    self._event(task_id, "succeeded", {"status": "succeeded", "phase": "done",
+                                                       "progress": 1.0, "result": result})
+                else:
+                    self._finish_canceled(task_id, self.task_results.get(task_id))
+                return
             stop_backup = None
             pending = False
             finalizing = False
@@ -1075,6 +1087,7 @@ class TaskManager:
                                          success=total > 0, accepted=total, count=total,
                                          batch=batch,
                                          accepted_bvids=summary.get("accepted_bvids") or [],
+                                         insufficient=int(summary.get("insufficient") or 0),
                                          failed_claims=int(summary.get("failed_claims") or 0))
                 else:
                     last_collect = run.last_execution("analyze_collect") or {}

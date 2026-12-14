@@ -590,6 +590,7 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
                                  success=accepted > 0, accepted=accepted,
                                  count=accepted, batch=batch,
                                  accepted_bvids=summary.get("accepted_bvids") or [],
+                                 insufficient=int(summary.get("insufficient") or 0),
                                  failed_claims=int(summary.get("failed_claims") or 0))
             index.rebuild()
         return {"summary": summary, "agent": agent_status(run, gui_dir)}
@@ -677,42 +678,22 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
         return {"run_id": run_id, "bvid": bvid, "record": record}
 
     def _export_valid(path: Path, name: str) -> bool:
+        from ..artifacts import VALIDITY_PATH, validate_artifact
         from ..run import Run as _Run
-        run = _Run(path)
+        bound, _reason = validate_artifact(path, name)
+        if bound is not None:
+            return bool(bound)
+        if (path / VALIDITY_PATH).is_file():
+            return False
         if name in {"report.md", "acceptance.csv"}:
             return bool(artifact_status(path, name)[0])
-        collect = run.last_execution("analyze_collect") or {}
-        executions = (run.read_json("manifest.json", {}) or {}).get("executions") or []
-        formatted = [entry for entry in executions
-                     if entry.get("stage") == "report" and entry.get("formats")]
-        report = formatted[-1] if formatted else {}
-        collect_batch = str(collect.get("batch") or "")
+        run = _Run(path)
+        collect = (run.read_json("manifest.json", {}) or {}).get("stages", {}).get("analyze_collect") or {}
         jobs_batch = str((run.last_execution("analyze_jobs") or {}).get("batch") or "")
-        if not report and collect_batch and jobs_batch and collect_batch != jobs_batch:
+        collect_batch = str((run.last_execution("analyze_collect") or {}).get("batch") or "")
+        if jobs_batch and collect_batch and jobs_batch != collect_batch:
             return False
-        if report:
-            report_batch = str(report.get("batch") or "")
-            collect_batch = str(collect.get("batch") or "")
-            jobs_batch = str((run.last_execution("analyze_jobs") or {}).get("batch") or "")
-            if report_batch and collect_batch and report_batch != collect_batch:
-                return False
-            if report_batch and jobs_batch and report_batch != jobs_batch:
-                return False
-            if collect_batch and jobs_batch and collect_batch != jobs_batch:
-                return False
-            formats = report.get("formats") or []
-            if name == "summary.csv" and "csv" not in formats:
-                return False
-            if name == "analysis.jsonl" and "jsonl" not in formats:
-                return False
-        jobs = {p.name[:-len(".final.md")]
-                for p in (path / "analysis" / "jobs").glob("*.final.md")}
-        accepted_list = collect.get("accepted_bvids")
-        if isinstance(accepted_list, list):
-            accepted = {str(bvid) for bvid in accepted_list} & jobs
-        else:
-            accepted = {bvid for bvid in jobs
-                        if (path / "analysis" / f"{bvid}.json").is_file()}
+        accepted = {str(v) for v in collect.get("accepted_bvids") or []}
         try:
             if name == "summary.csv":
                 import csv
@@ -725,7 +706,6 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
         except (OSError, ValueError, KeyError):
             return False
         return len(bvids) == len(set(bvids)) and set(bvids) == accepted
-
     @app.get("/api/runs/{run_id}/exports")
     def list_exports(run_id: str) -> dict:
         path, _ = _w4_run(run_id)

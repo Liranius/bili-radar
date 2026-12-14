@@ -41,7 +41,7 @@
 - Web 收集记录 `batch`、`agent_wait`，报告记录 `batch/formats`；
 - 短任务与直接接口共用 `analysis/.write.lock` 和运行保护检查；
 - 四类导出统一校验批次、格式与内容；
-- 选题未提交 `note` 时保留原备注；支持 `If-Match: revision` 并发冲突。
+- 选题未提交 `note` 时保留原备注；支持 `If-Match: revision` 并发冲突；轮询同步备注与 revision，草稿固定编辑起点。
 
 ## 验证
 
@@ -49,9 +49,11 @@
 - `tests/test_w4_review.py`：审核方 19 条反向回归（默认策略、批次/A6、交接状态、四类导出、运行保护、拒收语义、备注保留）；
 - `tests/test_w4_review_1035784.py`：审核方 15 条反向回归（等锁标记、失败重试 A6、预算口径、部分收集、独立格式导出、同 BV 新批次、重复行）；
 - `tests/test_w4_browser_1035784.py`：审核方浏览器完整闭环（重生成、拒收重试、JSONL 下载、备注回填与刷新）；
+- `tests/test_w4_review_96310cd.py`：审核方 14 条反向回归（恢复清理、产物指纹、CLI 部分收集、预算、素材不足、拒收详情）；
+- `tests/test_w4_browser_96310cd.py`：双窗口备注与批次摘要浏览器回归；
 - `frontend/e2e/w4-agent.mjs`：Agent 页面与报告页面浏览器验收；
 - 复用 CLI `emit_jobs`/`collect`/`write_outputs`，任务执行记录写入同一 manifest；
-- 全套 pytest **389 passed, 1 skipped**；W4 API 5 项 + 审核方 19+15 条反向回归 + 浏览器回归全部通过；
+- 全套 pytest **404 passed, 1 skipped**；W4 API 5 项 + 审核方 19+15+14 条反向回归 + 两组浏览器回归全部通过；
 - W4 Playwright Agent/报告页面通过。
 
 ## 边界

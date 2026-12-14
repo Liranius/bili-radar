@@ -970,6 +970,7 @@ def write_outputs(run: Run, *, formats: set[str] | None = None) -> dict:
             display = _sanitize_export(analysis, items)
             lines.append(json.dumps(display, ensure_ascii=False))
         run.write_text("analysis.jsonl", "\n".join(lines) + ("\n" if lines else ""))
+        record_artifacts(run, ["analysis.jsonl"])
         outputs["jsonl"] = str(run.path / "analysis.jsonl")
     if "csv" in formats:
         path = run.path / "summary.csv"
@@ -998,6 +999,6 @@ def write_outputs(run: Run, *, formats: set[str] | None = None) -> dict:
             writer.writeheader()
             for row in stats["audit"]:
                 writer.writerow(row)
-        record_artifacts(run, ["acceptance.csv"])
+        record_artifacts(run, ["summary.csv", "acceptance.csv"])
         outputs["acceptance"] = str(acceptance)
     return {"stats": stats, "outputs": outputs}

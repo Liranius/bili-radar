@@ -130,18 +130,35 @@ def agent_status(run: Run, gui_dir: Path) -> dict[str, Any]:
         q13 = []
     last_jobs = run.last_execution("analyze_jobs") or {}
     last_collect = run.last_execution("analyze_collect") or {}
-    stage_collect = (run.read_json("manifest.json", {}) or {}).get("stages", {}).get("analyze_collect") or {}
-    accepted_list = last_collect.get("accepted_bvids")
-    if not isinstance(accepted_list, list):
-        accepted_list = stage_collect.get("accepted_bvids")
+    manifest = run.read_json("manifest.json", {}) or {}
+    stage_collect = (manifest.get("stages") or {}).get("analyze_collect") or {}
+    jobs_batch = str(last_jobs.get("batch") or "")
+    collect_batch = str(last_collect.get("batch") or "")
+    stage_batch = str(stage_collect.get("jobs_batch") or stage_collect.get("batch") or "")
+    batch_valid = not (jobs_batch and stage_batch and jobs_batch != stage_batch)
+    if not batch_valid and not stage_batch and collect_batch:
+        batch_valid = not (jobs_batch and collect_batch != jobs_batch)
+    summary = {"accepted": 0, "rejected": 0, "insufficient": 0, "failed_claims": 0}
+    accepted_list = stage_collect.get("accepted_bvids")
+    if batch_valid:
+        for key in summary:
+            value = stage_collect.get(key)
+            if value is None:
+                value = last_collect.get(key)
+            summary[key] = int(value or 0)
+        if not isinstance(accepted_list, list):
+            accepted_list = last_collect.get("accepted_bvids")
+    else:
+        accepted_list = []
     if isinstance(accepted_list, list):
         analyses = {str(bvid) for bvid in accepted_list} & job_bvids
     else:
         analyses = _analysis_bvids(run, job_bvids)
-    jobs_batch = str(last_jobs.get("batch") or "")
-    collect_batch = str(last_collect.get("batch") or "")
-    if jobs_batch and collect_batch and jobs_batch != collect_batch:
+    if not batch_valid:
         analyses = set()
+        rejected = []
+    else:
+        rejected = rejected if (summary["rejected"] or summary["insufficient"]) else []
     current_outputs = len(outputs)
     if not jobs:
         state = "jobs_missing"
@@ -149,9 +166,9 @@ def agent_status(run: Run, gui_dir: Path) -> dict[str, Any]:
         state = "awaiting_agent"
     elif current_outputs < len(jobs):
         state = "partial_return"
-    elif jobs_batch and collect_batch != jobs_batch:
+    elif not batch_valid:
         state = "collect_ready"
-    elif rejected:
+    elif summary["rejected"] or summary["insufficient"]:
         state = "partial_rejected"
     elif len(analyses) < current_outputs:
         state = "collect_ready"
@@ -170,6 +187,7 @@ def agent_status(run: Run, gui_dir: Path) -> dict[str, Any]:
         "rejected": {"count": len(rejected), "items": rejected},
         "q13_skipped": q13 if isinstance(q13, list) else [],
         "analysis_count": len(analyses),
+        "summary": summary,
         "batch": jobs_batch,
         "collect_batch": collect_batch,
         "last_collect": last_collect,

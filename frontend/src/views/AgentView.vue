@@ -82,7 +82,7 @@ async function curate(bvid: string, status: string, withNote = false) {
     const revision = withNote
       ? noteRevisions.value[bvid]
       : agent.value?.curation?.[bvid]?.revision
-    if (revision) headers['If-Match'] = String(revision)
+    if (revision !== undefined && revision !== null) headers['If-Match'] = String(revision)
     await api(`/api/runs/${runId.value}/curation/${bvid}`, {
       method: 'PUT', body: JSON.stringify(body), headers,
     })
@@ -143,7 +143,7 @@ onUnmounted(() => { if (timer) clearInterval(timer) })
 
       <section class="card">
         <div class="card-head"><h2>1. 生成任务书</h2><span class="pill">{{ stateLabel }}</span></div>
-        <p class="muted">任务书 {{ agent.jobs.count }} 份 · 返回 {{ agent.outputs.count }} 份 · 拒绝 {{ agent.rejected.count }} 份 · 通过 {{ agent.analysis_count }} 份 · 素材不足 {{ agent.last_collect?.insufficient ?? 0 }} 份 · 引文失败 {{ agent.last_collect?.failed_claims ?? 0 }} 条</p>
+        <p class="muted">任务书 {{ agent.jobs.count }} 份 · 返回 {{ agent.outputs.count }} 份 · 拒绝 {{ agent.rejected.count }} 份 · 通过 {{ agent.summary?.accepted ?? agent.analysis_count }} 份 · 素材不足 {{ agent.summary?.insufficient ?? 0 }} 份 · 引文失败 {{ agent.summary?.failed_claims ?? 0 }} 条</p>
         <button class="btn" :disabled="!!busy" @click="post('/agent/emit-jobs')">
           {{ busy.includes('emit') ? '生成中…' : '生成任务书' }}
         </button>

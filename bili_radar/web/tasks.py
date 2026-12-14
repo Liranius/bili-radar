@@ -653,7 +653,14 @@ class TaskManager:
         if not self.store.start(task_id, phase, self.worker_id):
             return
         try:
-            self._consume_legacy_pending(Run(self.runs_dir / task["run_id"]), task_id)
+            if task["type"] in {"emit_jobs", "collect", "report"}:
+                run = Run(self.runs_dir / task["run_id"])
+                if any((run.path / "discovery" / name).is_file() for name in
+                       ("stopped.json", "recovery-pending.json", "recovery-finalizing.json")):
+                    raise TaskStopped("stopped", "运行正在停止/恢复，不能进入分析交接",
+                                      {}, phase="failed")
+            else:
+                self._consume_legacy_pending(Run(self.runs_dir / task["run_id"]), task_id)
             self._event(task_id, "started", {"status": "running", "phase": phase})
             if task_id in self.cancelled:
                 raise TaskCanceled()

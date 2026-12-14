@@ -618,6 +618,8 @@ def reduce_job_metadata(video: dict, transcript: dict) -> bool:
 
 def emit_jobs(run: Run, *, limit: int = 0, log: Optional[EventLog] = None,
               strategy: str = "default") -> dict:
+    from .artifacts import invalidate_legacy_artifacts
+    invalidate_legacy_artifacts(run)
     log = log or EventLog()
     payload = run.read_json("videos.json", {}) or {}
     videos = list(payload.get("videos") or [])
@@ -747,6 +749,8 @@ def _record_reanalysis(run: Run, bvid: str, old_bytes: bytes, old: dict,
 
 
 def collect(run: Run, *, log: Optional[EventLog] = None) -> dict:
+    from .artifacts import invalidate_legacy_artifacts
+    invalidate_legacy_artifacts(run)
     log = log or EventLog()
     jobs_exec = run.last_execution("analyze_jobs") or {}
     jobs_batch = str(jobs_exec.get("batch") or "")

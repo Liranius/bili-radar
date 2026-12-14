@@ -59,6 +59,14 @@ def current_batch(run: Run) -> dict:
             "empty_batch": empty_batch}
 
 
+def invalidate_legacy_artifacts(run: Run) -> None:
+    """Legacy archives have no registry; first mutation makes old artifacts unbound."""
+
+    path = run.path / VALIDITY_PATH
+    if not path.is_file():
+        run.write_json(VALIDITY_PATH, {})
+
+
 def record_artifacts(run: Run, names: list[str]) -> None:
     path = run.path / VALIDITY_PATH
     try:

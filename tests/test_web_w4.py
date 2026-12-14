@@ -53,6 +53,16 @@ def test_w4_agent_report_curation_and_exports():
         assert put.status_code == 200
         curation = client.get(f"/api/runs/{run_id}/curation").json()["curation"]
         assert curation[bvid]["status"] == "shortlisted"
+        assert put.json()["record"]["revision"] == 1
+        conflict = client.put(f"/api/runs/{run_id}/curation/{bvid}",
+                              json={"status": "hold"},
+                              headers={"If-Match": "99"})
+        assert conflict.status_code == 409
+        updated = client.put(f"/api/runs/{run_id}/curation/{bvid}",
+                             json={"status": "hold"},
+                             headers={"If-Match": "1"})
+        assert updated.status_code == 200
+        assert updated.json()["record"]["revision"] == 2
         export = client.get(f"/api/runs/{run_id}/curation/export")
         assert export.status_code == 200
         assert "bvid,status,note,updated_at" in export.text

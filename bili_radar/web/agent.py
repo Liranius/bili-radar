@@ -60,6 +60,10 @@ def curation_path(gui_dir: Path, run_id: str) -> Path:
     return gui_dir / run_id / "curation.json"
 
 
+def curation_lock(gui_dir: Path, run_id: str) -> _RunFileLock:
+    return _RunFileLock(gui_dir / run_id / "curation.lock")
+
+
 def read_curation(gui_dir: Path, run_id: str) -> dict[str, dict]:
     path = curation_path(gui_dir, run_id)
     if not path.is_file():
@@ -74,7 +78,12 @@ def read_curation(gui_dir: Path, run_id: str) -> dict[str, dict]:
 CURATION_STATUSES = {"shortlisted", "hold", "rejected"}
 
 
-def write_curation(gui_dir: Path, run_id: str, bvid: str, payload: dict) -> dict:
+class CurationConflict(RuntimeError):
+    pass
+
+
+def write_curation(gui_dir: Path, run_id: str, bvid: str, payload: dict,
+                   expected_revision: int | None = None) -> dict:
     status = str(payload.get("status") or "")
     if status not in CURATION_STATUSES:
         raise ValueError("非法选题状态")
@@ -82,7 +91,10 @@ def write_curation(gui_dir: Path, run_id: str, bvid: str, payload: dict) -> dict
     path.parent.mkdir(parents=True, exist_ok=True)
     data = read_curation(gui_dir, run_id)
     previous = data.get(bvid) or {}
+    if expected_revision is not None and int(previous.get("revision") or 0) != expected_revision:
+        raise CurationConflict("选题已被其他操作修改，请刷新后重试")
     record = {"status": status,
+              "revision": int(previous.get("revision") or 0) + 1,
               "note": str(payload["note"]) if "note" in payload else str(previous.get("note") or ""),
               "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
     data[bvid] = record

@@ -41,7 +41,7 @@
 - Web 收集记录 `batch`、`agent_wait`，报告记录 `batch/formats`；
 - 短任务与直接接口共用 `analysis/.write.lock` 和运行保护检查；
 - 四类导出统一校验批次、格式与内容；
-- 选题未提交 `note` 时保留原备注。
+- 选题未提交 `note` 时保留原备注；支持 `If-Match: revision` 并发冲突。
 
 ## 验证
 

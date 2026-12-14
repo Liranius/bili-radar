@@ -18,7 +18,8 @@ from fastapi import Body, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from .agent import agent_lock, agent_status, read_curation, write_curation
+from .agent import (CurationConflict, agent_lock, agent_status, curation_lock,
+                     read_curation, write_curation)
 from .index import RunIndex
 from .read import (acceptance_status, artifact_status, budget_summary, report_status,
                    run_summary, video_detail, video_rows)
@@ -637,14 +638,25 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
                                  "attachment; filename=curation.csv"})
 
     @app.put("/api/runs/{run_id}/curation/{bvid}")
-    def put_curation(run_id: str, bvid: str, payload: dict = Body(...)) -> dict:
+    def put_curation(run_id: str, bvid: str, request: Request,
+                     payload: dict = Body(...)) -> dict:
         path, _ = _w4_run(run_id)
         if not BVID_RE.match(bvid):
             raise HTTPException(status_code=404, detail="视频不存在")
         if bvid not in {str(item.get("bvid")) for item in video_rows(run_id, path)}:
             raise HTTPException(status_code=404, detail="视频不存在")
+        match = request.headers.get("if-match")
+        expected = None
+        if match is not None:
+            try:
+                expected = int(match.strip('"'))
+            except ValueError:
+                raise HTTPException(status_code=400, detail="If-Match 必须是 revision") from None
         try:
-            record = write_curation(gui_dir, run_id, bvid, payload)
+            with curation_lock(gui_dir, run_id):
+                record = write_curation(gui_dir, run_id, bvid, payload, expected)
+        except CurationConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
         return {"run_id": run_id, "bvid": bvid, "record": record}

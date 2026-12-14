@@ -145,7 +145,7 @@ onUnmounted(() => { if (timer) clearInterval(timer) })
 
       <section class="card">
         <div class="card-head"><h2>1. 生成任务书</h2><span class="pill">{{ stateLabel }}</span></div>
-        <p class="muted">任务书 {{ agent.jobs.count }} 份 · 返回 {{ agent.outputs.count }} 份 · 拒绝 {{ agent.rejected.count }} 份 · 通过 {{ agent.summary?.accepted ?? agent.analysis_count }} 份 · 素材不足 {{ agent.summary?.insufficient ?? 0 }} 份 · 引文失败 {{ agent.summary?.failed_claims ?? 0 }} 条</p>
+        <p class="muted">任务书 {{ agent.jobs.count }} 份 · 返回 {{ agent.outputs.count }} 份 · 榜内拒收 {{ agent.rejected.count }} 份 · 榜外异常 {{ agent.foreign_rejected?.count ?? 0 }} 条 · 通过 {{ agent.summary?.accepted ?? agent.analysis_count }} 份 · 素材不足 {{ agent.summary?.insufficient ?? 0 }} 份 · 引文失败 {{ agent.summary?.failed_claims ?? 0 }} 条</p>
         <button class="btn" :disabled="!!busy" @click="post('/agent/emit-jobs')">
           {{ busy.includes('emit') ? '生成中…' : '生成任务书' }}
         </button>

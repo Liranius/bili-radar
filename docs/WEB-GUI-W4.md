@@ -1,6 +1,6 @@
 # W4：Agent 交接 / 报告 / 选题
 
-> 状态：**实现完成，待 W4 复审**。本阶段复用已签收的 analyze/collect/report 业务能力，新增 Web 交接 API、Agent 页面、选题 overlay 与导出。
+> 状态：**W4 已正式签收（2026-12-14，验收基准 `11b9782`），Phase 3 本地 Web GUI 首版验收通过**。本阶段复用已签收的 analyze/collect/report 业务能力，新增 Web 交接 API、Agent 页面、选题 overlay 与导出。
 
 ## 范围
 
@@ -57,10 +57,21 @@
 - `tests/test_w4_browser_e06ccb3.py`：同窗口状态+备注与当前批次拒收明细浏览器回归；
 - `tests/test_w4_review_82638aa.py`：空收集失败保留旧下载、榜单外文件不占用待处理回归；
 - `tests/test_w4_browser_82638aa.py`：双窗口草稿+状态组合并发覆盖浏览器回归；
+- `tests/test_w4_review_11b9782.py`：旧版本部分收集归档统计兼容回归（8 条）；
 - `frontend/e2e/w4-agent.mjs`：Agent 页面与报告页面浏览器验收；
 - 复用 CLI `emit_jobs`/`collect`/`write_outputs`，任务执行记录写入同一 manifest；
-- 全套 pytest **425 passed, 1 skipped**；W4 API 5 项 + 审核方 19+15+14+10+4+2 条反向回归 + 五组浏览器回归全部通过；
+- W4 签收基准（`11b9782`）：全套 pytest **425 passed, 1 skipped**；W4 专项 **76/76**；W1–W3 回归通过；
+- 签收后非阻塞归档补充：新增 `test_w4_review_11b9782.py` 8 条兼容回归，最新全套 **433 passed, 1 skipped**；W4 专项 **84**；
+- 前端构建产物与入库 `bili_radar/web/static` 哈希一致；
 - W4 Playwright Agent/报告页面通过。
+
+## 正式签收
+
+- 签收日期：2026-12-14
+- 验收基准提交：`11b9782`
+- 结论：W4「Agent 交接/报告/选题」正式签收；Phase 3 本地 Web GUI 首版 W1–W4 全部验收通过。
+- 归档提交：见本次提交（在 `11b9782` 之后）。
+- 非阻塞归档补充：旧版本部分收集归档统计兼容（缺少逐条拒收/素材不足标识时保留历史统计限制说明）、榜内拒收与榜外异常分开展示、验收文档数量校正。
 
 ## 边界
 

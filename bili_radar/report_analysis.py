@@ -611,15 +611,15 @@ def build_stats(run: Run, *, persist_redactions: bool = True) -> dict:
             rejected_count = len({str(v) for v in rejected_ids})
             rejected_in_batch = len({str(v) for v in rejected_ids} & job_ids)
         else:
-            rejected_count = sum(1 for item in loaded["rejected"]
-                                 if getattr(item, "stem", str(item)) in job_ids)
-            rejected_in_batch = rejected_count
+            # 旧版没有逐条标识。使用本批收集统计，避免把历史文件再次计入。
+            rejected_count = int(collect_stage.get("rejected") or 0)
+            candidates = sum(1 for item in loaded["rejected"] if item.stem in job_ids)
+            rejected_in_batch = min(rejected_count, candidates)
         if isinstance(insufficient_ids, list):
             insufficient_count = len({str(v) for v in insufficient_ids})
             insufficient_in_batch = len({str(v) for v in insufficient_ids} & job_ids)
         else:
-            insufficient_count = sum(1 for item in loaded["insufficient"]
-                                     if getattr(item, "stem", str(item)) in job_ids)
+            insufficient_count = int(collect_stage.get("insufficient") or 0)
             insufficient_in_batch = insufficient_count
     elif stale_batch:
         # 任务书已换新批次但尚未收集：上一批的拒收/不足/失败计数不适用

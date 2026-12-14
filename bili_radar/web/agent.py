@@ -123,6 +123,7 @@ def agent_status(run: Run, gui_dir: Path) -> dict[str, Any]:
     job_bvids = {item["bvid"] for item in jobs}
     outputs = output_items(run, job_bvids)
     rejected = rejected_items(run, job_bvids)
+    foreign_rejected = [row for row in rejected_items(run) if row["bvid"] not in job_bvids]
     q13_path = run.path / "analysis" / "q13-skipped.json"
     try:
         q13 = json.loads(q13_path.read_text(encoding="utf-8")) if q13_path.is_file() else []
@@ -189,6 +190,7 @@ def agent_status(run: Run, gui_dir: Path) -> dict[str, Any]:
         "outputs": {"count": current_outputs, "items": outputs,
                     "missing": sorted(job_bvids - {item["bvid"] for item in outputs})},
         "rejected": {"count": len(rejected), "items": rejected},
+        "foreign_rejected": {"count": len(foreign_rejected), "items": foreign_rejected},
         "q13_skipped": q13 if isinstance(q13, list) else [],
         "analysis_count": len(analyses),
         "summary": summary,

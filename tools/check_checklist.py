@@ -46,15 +46,15 @@ def parse_row(cells: list[str]) -> tuple[int, float, float, str, str] | None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="A/B 选题清单核对")
     parser.add_argument("checklist", nargs="?", default="data/private-acceptance/AB-选题清单-2026-12-01.md")
-    parser.add_argument("--a-run", default=None)
+    parser.add_argument("--a-run", default="data/private-acceptance/ab-default",
+                        help="冻结的 A 组报告与分析目录，避免误用后来重新分析的运行")
     parser.add_argument("--b-run", default="data/_probe/ab_coverage")
     args = parser.parse_args()
 
-    if args.a_run is None:
-        fixtures = Path("data/private-acceptance/fixtures.json")
-        if not fixtures.is_file():
-            parser.error("需要本机验收材料，或通过 --a-run 指定运行目录")
-        args.a_run = Path("data/runs") / json.loads(fixtures.read_text(encoding="utf-8"))["ai"]
+    if not Path(args.checklist).is_file():
+        parser.error("需要本机选题清单原件，请指定清单路径")
+    if not (Path(args.a_run) / "videos.json").is_file():
+        parser.error("缺少冻结的 A 组榜单，请通过 --a-run 指定对应批次")
     lines = Path(args.checklist).read_text(encoding="utf-8").splitlines()
     payload = json.loads((Path(args.a_run) / "videos.json").read_text(encoding="utf-8"))
     rank_by_bvid = {str(video["bvid"]): int(video["rank"]) for video in payload["videos"]}

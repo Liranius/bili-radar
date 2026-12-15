@@ -94,4 +94,5 @@ Playwright 每个用例启动独立的临时 FastAPI 服务，绑定系统分配
 
 - 在 data/runs 下保留原始运行副本，在 data/private-acceptance 下保留与其配套的 fixtures.json、M4-20261205 原件和选题清单。整个 data 目录均不入库。
 - fixtures.json 包含冻结的运行标识、视频标识以及标题、文稿和校订断言的期望值。Python 和 Playwright 测试读取同一份本地预期，禁止用受测接口的输出动态替代。
-- 工作台的 M4 导入使用本机复核原件。docs/acceptance 中的公开摘要用于核对指标，不能导入工作台。核对本机选题清单可运行 python tools/check_checklist.py。
+- 工作台的 M4 导入使用本机复核原件。docs/acceptance 中的公开摘要用于核对指标，不能导入工作台。
+- 用 `python tools/check_checklist.py` 核对本机选题清单。默认 A 组为 `data/private-acceptance/ab-default`，B 组为 `data/_probe/ab_coverage`，也可用 `--a-run` 和 `--b-run` 指定对应批次。A 组使用冻结的 `analysis/regen` 原件在独立副本中重新生成报告和 JSONL。后续重跑的分析可能使用其他策略，不能替代冻结批次。

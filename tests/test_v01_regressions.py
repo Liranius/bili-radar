@@ -7,6 +7,7 @@ import re
 import shutil
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import bili_radar.transcribe as transcribe_module
 from bili_radar.cli import main as cli_main
@@ -1595,6 +1596,26 @@ def _run_checklist(monkeypatch, root: Path, path: Path, check_checklist) -> int:
     monkeypatch.setattr(sys, "argv", ["check", str(path), "--a-run", str(root),
                                       "--b-run", str(root)])
     return check_checklist.main()
+
+
+def test_checklist_defaults_use_frozen_analysis(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "tools"))
+    import check_checklist
+
+    frozen = Path("data/private-acceptance/ab-default")
+    seen = []
+
+    def record_group(run, spec):
+        seen.append(run)
+        return []
+
+    with TemporaryDirectory(prefix="checklist-") as tmp, monkeypatch.context() as patch:
+        patch.chdir(tmp)
+        path = _checklist_fixture(frozen)
+        patch.setattr(sys, "argv", ["check", str(path)])
+        patch.setattr(check_checklist.verify_picks, "check_pick", record_group)
+        assert check_checklist.main() == 0
+    assert seen == [frozen] * 9 + [Path("data/_probe/ab_coverage")] * 9
 
 
 def test_checklist_script_rejects_missing_rows_and_bad_span(monkeypatch, capsys):

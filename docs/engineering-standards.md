@@ -58,9 +58,24 @@ Playwright 每个用例启动独立的临时 FastAPI 服务，绑定系统分配
 
 向 main 合并必须通过 PR。合并前同步最新 main，解决所有审查讨论，确认当前提交的 GitHub Actions 检查 `Quality` 成功。优先使用符合提交规范的 squash 标题。保护规则同样适用于管理员，禁止强推和删除 main。当前仅一名可写维护者，必需批准数为 0。增加维护者时复核独立审查要求。
 
-2026-12-15 复核使用 engineering-standards 1.1.2。[`24b0745` 的 main 工作流](https://github.com/Liranius/bili-radar/actions/runs/49536223629) 通过，Linux 上 31 项单测、326 项离线 Python 回归和 6 项 Chromium 回归通过。随后 [PR #1 首轮检查](https://github.com/Liranius/bili-radar/actions/runs/49544265338) 验证了提交消息、依赖快照和 `Quality`，发布任务按预期跳过。配置保护后通过 GitHub API 回读规则，并用 `gh pr checks 1 --required` 确认必需检查为 `Quality`。push 的 `CI result` 只反馈主分支状态。非法非末尾提交、失败、取消和跳过必需步骤的远端拦截与恢复仍需专项验证。
+2026-12-15 复核使用 engineering-standards 1.1.2。[`24b0745` 的 main 工作流](https://github.com/Liranius/bili-radar/actions/runs/49536223629) 通过，Linux 上 31 项单测、326 项离线 Python 回归和 6 项 Chromium 回归通过。随后 [PR #1 首轮检查](https://github.com/Liranius/bili-radar/actions/runs/49544265338) 验证了提交消息、依赖快照和 `Quality`，发布任务按预期跳过。配置保护后通过 GitHub API 回读规则，并用 `gh pr checks 1 --required` 确认必需检查为 `Quality`。push 的 `CI result` 只反馈主分支状态。
 
 仓库已开启 Dependabot 漏洞告警、秘密扫描和推送保护。2026-12-15 核对依赖图时只看到 pyproject.toml 和 Actions 工作流。为 `24b0745` 补交 pnpm 快照后，依赖图与导出的 SBOM 均显示 467 个 npm 包，与当次工作区锁文件逐项核对一致。该数量随版本变化。
+
+### 分支门禁验收
+
+2026-12-15 以 `96b9519` 为基线，在[临时草稿 PR #2](https://github.com/Liranius/bili-radar/pull/2) 对受保护的 main 验证。全程不调整保护规则，不尝试合并测试提交。观察 GitHub 返回的 `mergeStateStatus` 与必需检查 `Quality`。
+
+| 场景                               | 远端证据                                                                                     | 结果                                                                                     |
+| ---------------------------------- | -------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| 前一条提交消息不合规，最后一条合规 | [提交检查](https://github.com/Liranius/bili-radar/actions/runs/49548882017/job/152557413625) | commitlint 拒绝前一条消息，Quality 失败，BLOCKED                                         |
+| 跳过必需步骤                       | [快照检查](https://github.com/Liranius/bili-radar/actions/runs/49549066214/job/152558053074) | 汇总明确报告缺少 snapshot，Quality 失败，BLOCKED                                         |
+| 故意引入失败断言                   | [单元测试](https://github.com/Liranius/bili-radar/actions/runs/49549735341/job/152560427853) | 单测和 Quality 失败，BLOCKED                                                             |
+| 移除故障并恢复工作流               | [首次恢复](https://github.com/Liranius/bili-radar/actions/runs/49550056563)                  | Quality 成功，CLEAN                                                                      |
+| 新提交和取消                       | [首次运行](https://github.com/Liranius/bili-radar/actions/runs/49550559151/attempts/1)       | 新提交排队时已回到 BLOCKED，旧结果未沿用。取消后 Checks 取消、Quality 失败，仍为 BLOCKED |
+| 原提交重新运行                     | [第二次运行](https://github.com/Liranius/bili-radar/actions/runs/49550559151/attempts/2)     | Quality 成功，CLEAN                                                                      |
+
+变更工作流或分支规则后，在独立测试分支复验。草稿状态始终不变，CLEAN 仅表示当次合并检查通过。
 
 ### pnpm 依赖图维护
 
@@ -72,14 +87,14 @@ main 的 push 检查通过后，独立任务 `Publish pnpm dependency graph` 读
 
 2026-12-15，Windows，基线 8e85e50 及本轮未提交变更。除特别注明外从仓库根目录执行。通过的命令均返回 0。依赖精确版本见两个 package.json 和根锁文件。下表列出复验时需要关注的差异。
 
-| 能力       | 选型和配置                                                 | 验证命令或对象                                                          | 实测结果                                                                       | 遗留与复验条件                                   |
-| ---------- | ---------------------------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------ |
-| 环境与依赖 | .node-version 和 packageManager，Node 24.21.0、pnpm 12.4.2 | 独立副本执行 `pnpm install --frozen-lockfile`、build 和 static:check    | 安装成功，重新构建后 3 个文件逐字节一致                                        | 更新依赖或构建工具后复验                         |
-| 提交门禁   | lefthook.yml，Lefthook 2.1.14 和 commitlint 21.2.2         | 临时 Git 仓库安装 hooks 并真实提交                                      | 验证非法消息、暂存修复、部分暂存保留、不可修复错误、改名、删除和无匹配文件     | 未在项目分支制造测试提交                         |
-| 前端       | Vue 3.5.47、Vite 6.4.6、TypeScript 5.9.3、vue-tsc 3.3.11   | 规范 verify.mjs 依次执行 ci:format、ci:lint、test:unit、build、test:e2e | 五项通过，9 个浏览器测试文件均进入 TS 和 ESLint 检查                           | 应用仍支持 `pnpm --dir frontend run build`       |
-| 测试       | Vitest 4.1.11、Playwright 1.65.2 和 pytest                 | test:unit、test:e2e、test:archive 和隔离副本 Python 回归                | 单测 31 项，离线 Chromium 6 项，归档 Chromium 4 项通过                         | 业务结果见下文。Python 本机 3.14.5，CI 目标 3.12 |
-| 协作与 CI  | .github/workflows/ci.yml                                   | 本地执行必需步骤校验逻辑，frontend 下使用 CI 参数运行浏览器             | 18 组模拟结果符合预期，失败、取消、缺失或跳过必需步骤均被拦截。浏览器 6 项通过 | 维护者发布工作流后按上文检查真实 PR              |
-| 本地知识   | Basic Memory 0.24.1 和项目 .codex 配置                     | knowledge:doctor、MCP 检索与读回、knowledge:check                       | 27 个工具，启动上下文和读回通过                                                | 维护者在新 Codex 会话验证自动加载                |
+| 能力       | 选型和配置                                                 | 验证命令或对象                                                          | 实测结果                                                                       | 遗留与复验条件                                    |
+| ---------- | ---------------------------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------- |
+| 环境与依赖 | .node-version 和 packageManager，Node 24.21.0、pnpm 12.4.2 | 独立副本执行 `pnpm install --frozen-lockfile`、build 和 static:check    | 安装成功，重新构建后 3 个文件逐字节一致                                        | 更新依赖或构建工具后复验                          |
+| 提交门禁   | lefthook.yml，Lefthook 2.1.14 和 commitlint 21.2.2         | 临时 Git 仓库安装 hooks 并真实提交                                      | 验证非法消息、暂存修复、部分暂存保留、不可修复错误、改名、删除和无匹配文件     | 未在项目分支制造测试提交                          |
+| 前端       | Vue 3.5.47、Vite 6.4.6、TypeScript 5.9.3、vue-tsc 3.3.11   | 规范 verify.mjs 依次执行 ci:format、ci:lint、test:unit、build、test:e2e | 五项通过，9 个浏览器测试文件均进入 TS 和 ESLint 检查                           | 应用仍支持 `pnpm --dir frontend run build`        |
+| 测试       | Vitest 4.1.11、Playwright 1.65.2 和 pytest                 | test:unit、test:e2e、test:archive 和隔离副本 Python 回归                | 单测 31 项，离线 Chromium 6 项，归档 Chromium 4 项通过                         | 业务结果见下文。Python 本机 3.14.5，CI 目标 3.12  |
+| 协作与 CI  | .github/workflows/ci.yml                                   | 本地执行必需步骤校验逻辑，frontend 下使用 CI 参数运行浏览器             | 18 组模拟结果符合预期，失败、取消、缺失或跳过必需步骤均被拦截。浏览器 6 项通过 | 真实 PR 复验见上方分支门禁验收                    |
+| 本地知识   | Basic Memory 0.24.1 和项目 .codex 配置                     | knowledge:doctor、MCP 检索与读回、knowledge:check                       | 27 个工具，启动上下文和读回通过                                                | [跨会话复核已通过](project-knowledge.md#复核记录) |
 
 ### 失败验证
 

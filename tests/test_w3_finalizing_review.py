@@ -97,6 +97,40 @@ def _restart_busy(case, monkeypatch):
                 unlocked.set()
 
 
+@pytest.mark.parametrize("outcome", ["released", "still_busy", "new_owner"])
+def test_finalizing_retries_only_while_marker_still_belongs_to_worker(case, monkeypatch, outcome):
+    root, run, _, _, marker = case
+    original_unlink = Path.unlink
+    attempts = []
+
+    def busy(path, *args, **kwargs):
+        if path != marker:
+            return original_unlink(path, *args, **kwargs)
+        attempts.append(path)
+        if outcome == "released" and len(attempts) > 1:
+            return original_unlink(path, *args, **kwargs)
+        if outcome == "new_owner":
+            run.write_json("discovery/recovery-finalizing.json", {"task_id": "other"})
+        error = PermissionError("sharing violation")
+        error.winerror = 32
+        raise error
+
+    with _web(root) as (manager, _), monkeypatch.context() as patch:
+        run.write_json("discovery/recovery-finalizing.json", {"task_id": "owner"})
+        patch.setattr(Path, "unlink", busy)
+        if outcome == "released":
+            manager._end_finalizing(run, "owner")
+            assert len(attempts) == 2 and not marker.exists()
+        elif outcome == "still_busy":
+            with pytest.raises(PermissionError):
+                manager._end_finalizing(run, "owner")
+            assert len(attempts) == 4 and marker.exists()
+        else:
+            with pytest.raises(RuntimeError, match="属于其他任务"):
+                manager._end_finalizing(run, "owner")
+            assert len(attempts) == 1 and marker.exists()
+
+
 def test_finalizing_does_not_mask_other_success_in_same_run(case, monkeypatch):
     with _restart_busy(case, monkeypatch) as (client, _, older, _unlock):
         assert _states(client, older) == ("succeeded", "succeeded")

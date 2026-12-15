@@ -895,12 +895,21 @@ class TaskManager:
 
     def _end_finalizing(self, run: Run, task_id: str) -> None:
         path = self._recovery_finalizing_path(run)
-        if not path.is_file():
-            return
-        data = json.loads(path.read_text(encoding="utf-8") or "{}")
-        if str(data.get("task_id") or "") != task_id:
-            raise RuntimeError("恢复收尾标记属于其他任务")
-        path.unlink(missing_ok=True)
+        # A concurrent status request can briefly hold the marker open on Windows.
+        # Recheck ownership after each sharing violation before attempting deletion.
+        for delay in (0.01, 0.03, 0.06, None):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8") or "{}")
+                if str(data.get("task_id") or "") != task_id:
+                    raise RuntimeError("恢复收尾标记属于其他任务")
+                path.unlink(missing_ok=True)
+                return
+            except FileNotFoundError:
+                return
+            except PermissionError as exc:
+                if getattr(exc, "winerror", None) != 32 or delay is None:
+                    raise
+                time.sleep(delay)
 
     def _restore_finalizing(self, run_dir: Path, task_id: str) -> None:
         path = run_dir / "discovery" / "recovery-finalizing.json"

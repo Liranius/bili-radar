@@ -82,6 +82,13 @@ jobs:
         id: unit
         run: pnpm run test:unit
 
+      - name: Verify pnpm dependency snapshot
+        id: snapshot
+        run: |
+          pnpm sbom --lockfile-only --sbom-format cyclonedx > "$RUNNER_TEMP/all.json"
+          pnpm sbom --lockfile-only --sbom-format cyclonedx --prod > "$RUNNER_TEMP/prod.json"
+          node scripts/pnpm-snapshot.mjs "$RUNNER_TEMP/all.json" "$RUNNER_TEMP/prod.json" > "$RUNNER_TEMP/snapshot.json"
+
       - name: Python offline regression tests
         id: pytest
         run: python -m pytest -q -m "not archive"
@@ -123,13 +130,23 @@ jobs:
           import { appendFileSync } from 'node:fs';
 
           const steps = JSON.parse(process.env.STEP_RESULTS);
-          const required = ['checkout', 'node', 'pnpm', 'python', 'install', 'format', 'lint', 'unit', 'pytest', 'build', 'chromium', 'e2e'];
+          const required = ['checkout', 'node', 'pnpm', 'python', 'install', 'format', 'lint', 'unit', 'snapshot', 'pytest', 'build', 'chromium', 'e2e'];
           if (process.env.GITHUB_EVENT_NAME === 'pull_request') required.push('commits');
           const failed = required.filter((id) => steps[id]?.outcome !== 'success');
           if (failed.length) throw new Error(`Required steps did not succeed: ${failed.join(', ')}`);
 
           appendFileSync(process.env.GITHUB_OUTPUT, 'verified=true\n');
           NODE
+
+      - name: Save verified snapshot for main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pnpm-snapshot
+          path: ${{ runner.temp }}/snapshot.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
 
   quality:
     name: ${{ github.event_name == 'pull_request' && 'Quality' || 'CI result' }}
@@ -150,3 +167,28 @@ jobs:
       - name: Reject cancelled run
         if: ${{ cancelled() }}
         run: exit 1
+
+  dependencies:
+    name: Publish pnpm dependency graph
+    needs: quality
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: write
+    steps:
+      # Only read the snapshot from this run. Never check out or execute project code here.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pnpm-snapshot
+      - name: Submit current main snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          jq -e '.sha == env.GITHUB_SHA and .ref == env.GITHUB_REF and .job.id == env.GITHUB_RUN_ID' snapshot.json
+          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [ "$current" != "$GITHUB_SHA" ]; then
+            echo "Newer commit on main, skipping outdated snapshot"
+            exit 0
+          fi
+          gh api --method POST "repos/$GITHUB_REPOSITORY/dependency-graph/snapshots" --input snapshot.json

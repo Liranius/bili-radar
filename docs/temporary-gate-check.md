@@ -1,2 +1,2 @@
 Temporary gate acceptance fixture. Do not merge.
-Intentional test failure.
+All required steps restored.

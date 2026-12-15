@@ -7,9 +7,13 @@ import copy
 import gc
 import hashlib
 import json
+import os
 import shutil
+import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from bili_radar.web.app import create_app
@@ -320,9 +324,28 @@ def test_invalid_schema_is_reported_without_false_success():
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-def test_file_access_cannot_escape_run_via_junction():
-    import subprocess
 
+@contextmanager
+def _directory_link(link: Path, target: Path):
+    if os.name == "nt":
+        created = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+            capture_output=True,
+        )
+        if created.returncode != 0:
+            pytest.skip("当前环境无法创建 Windows junction")
+    else:
+        link.symlink_to(target, target_is_directory=True)
+    try:
+        yield
+    finally:
+        if os.name == "nt":
+            link.rmdir()
+        else:
+            link.unlink()
+
+
+def test_file_access_cannot_escape_run_via_junction():
     tmp = ROOT / "data" / "_test_web_junction"
     outside = ROOT / "data" / "_test_web_junction_outside"
     shutil.rmtree(tmp, ignore_errors=True)
@@ -336,32 +359,19 @@ def test_file_access_cannot_escape_run_via_junction():
         shutil.rmtree(covers, ignore_errors=True)
         outside.mkdir(parents=True)
         (outside / f"{BV1}.jpg").write_bytes(b"outside-secret")
-        created = subprocess.run(
-            ["cmd", "/c", "mklink", "/J", str(covers), str(outside)],
-            capture_output=True, text=True,
-        )
-        if created.returncode != 0:
-            import pytest
-            pytest.skip("当前环境无法创建 Windows junction")
-        response = client.get(f"/api/runs/{RUN_ID}/covers/{BV1}")
-        assert response.status_code in (403, 404)
+        with _directory_link(covers, outside):
+            response = client.get(f"/api/runs/{RUN_ID}/covers/{BV1}")
+            assert response.status_code in (403, 404)
+            assert b"outside-secret" not in response.content
         for directory in ("transcripts", "evidence", "analysis"):
             target = run / directory
             shutil.rmtree(target, ignore_errors=True)
             external = outside / directory
             external.mkdir(parents=True, exist_ok=True)
             (external / "marker.json").write_text("outside", encoding="utf-8")
-            linked = subprocess.run(
-                ["cmd", "/c", "mklink", "/J", str(target), str(external)],
-                capture_output=True, text=True,
-            )
-            if linked.returncode != 0:
-                import pytest
-                pytest.skip("当前环境无法创建 Windows junction")
-            assert client.get(f"/api/runs/{RUN_ID}").status_code == 403
-            assert client.get(f"/api/runs/{RUN_ID}/videos/{BV1}").status_code == 403
-            if target.exists():
-                target.rmdir()
+            with _directory_link(target, external):
+                assert client.get(f"/api/runs/{RUN_ID}").status_code == 403
+                assert client.get(f"/api/runs/{RUN_ID}/videos/{BV1}").status_code == 403
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
         shutil.rmtree(outside, ignore_errors=True)
@@ -465,15 +475,15 @@ def test_artifact_metadata_binds_content_not_mtime():
         shutil.rmtree(tmp, ignore_errors=True)
 
 def test_file_symlink_cannot_escape_run():
-    import os
-    import pytest
-
     tmp = ROOT / "data" / "_test_web_symlink"
     outside = ROOT / "data" / "_test_web_symlink_outside.json"
     shutil.rmtree(tmp, ignore_errors=True)
     outside.unlink(missing_ok=True)
     try:
         run = _make_run(tmp)
+        client = _client(tmp)
+        url = f"/api/runs/{RUN_ID}/videos/{BV1}"
+        assert client.get(url).status_code == 200
         outside.write_text("outside-secret", encoding="utf-8")
         target = run / "transcripts" / f"{BV1}.json"
         target.parent.mkdir(exist_ok=True)
@@ -481,17 +491,20 @@ def test_file_symlink_cannot_escape_run():
             os.symlink(outside, target)
         except OSError:
             pytest.skip("当前环境无法创建符号链接")
-        client = _client(tmp)
-        assert client.get(f"/api/runs/{RUN_ID}/videos/{BV1}").status_code == 403
-        assert "outside-secret" not in client.get(f"/api/runs/{RUN_ID}/videos/{BV1}").text
+        # Indexed before the link appeared. Reads must still recheck the path.
+        response = client.get(url)
+        assert response.status_code == 403
+        assert "outside-secret" not in response.text
+        # A fresh index omits the entire run.
+        client.app.state.index.rebuild()
+        response = client.get(url)
+        assert response.status_code == 404
+        assert "outside-secret" not in response.text
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
         outside.unlink(missing_ok=True)
 
 def test_run_directory_junction_outside_runs_is_ignored():
-    import subprocess
-    import pytest
-
     tmp = ROOT / "data" / "_test_web_run_junction"
     outside = ROOT / "data" / "_test_web_external_run"
     shutil.rmtree(tmp, ignore_errors=True)
@@ -499,16 +512,11 @@ def test_run_directory_junction_outside_runs_is_ignored():
     try:
         external_run = _make_run(outside)
         (tmp / "runs").mkdir(parents=True)
-        linked = subprocess.run(
-            ["cmd", "/c", "mklink", "/J", str(tmp / "runs" / RUN_ID), str(external_run)],
-            capture_output=True, text=True,
-        )
-        if linked.returncode != 0:
-            pytest.skip("当前环境无法创建 Windows junction")
-        client = _client(tmp)
-        listed = client.get("/api/runs").json()["runs"]
-        assert all(item["run_id"] != RUN_ID for item in listed)
-        assert client.get(f"/api/runs/{RUN_ID}").status_code == 404
+        with _directory_link(tmp / "runs" / RUN_ID, external_run):
+            client = _client(tmp)
+            listed = client.get("/api/runs").json()["runs"]
+            assert all(item["run_id"] != RUN_ID for item in listed)
+            assert client.get(f"/api/runs/{RUN_ID}").status_code == 404
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
         shutil.rmtree(outside, ignore_errors=True)

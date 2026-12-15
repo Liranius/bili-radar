@@ -590,6 +590,8 @@ def test_zero_candidate_failure_is_not_success_and_can_rediscover(monkeypatch):
 
         monkeypatch.setattr(task_module, "discover", good_discover)
         monkeypatch.setattr(task_module, "fetch_run", lambda *args, **kwargs: {"count": 1, "material_count": 1})
+        monkeypatch.setattr(task_module, "transcribe_run",
+                            lambda *args, **kwargs: {"count": 1, "usable": 1, "results": []})
         resumed = client.post(f"/api/tasks/{task['task_id']}/resume")
         assert resumed.status_code == 200
         final = _wait(client, resumed.json()["task"]["task_id"])
@@ -1069,7 +1071,7 @@ def test_ranking_budget_exception_writes_stop_and_failed_execution(monkeypatch):
         resumed = client.post(f"/api/tasks/{task['task_id']}/resume")
         assert resumed.status_code == 200
         recovered = _wait(client, resumed.json()["task"]["task_id"])
-        assert recovered["status"] == "succeeded"
+        assert recovered["status"] == "succeeded", recovered.get("error")
         assert not (run.path / "discovery" / "stopped.json").exists()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -1655,7 +1657,7 @@ def test_legacy_pending_cleanup_failure_does_not_leave_running(monkeypatch):
         third = client.post(f"/api/tasks/{old['task_id']}/resume")
         assert third.status_code == 200
         recovered = _wait(client, third.json()["task"]["task_id"])
-        assert recovered["status"] == "succeeded"
+        assert recovered["status"] == "succeeded", recovered.get("error")
         assert not (run.path / "discovery" / "stopped.json").exists()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -1778,7 +1780,7 @@ def test_pending_three_recovery_sequence(monkeypatch):
         third = client.post(f"/api/tasks/{old['task_id']}/resume")
         assert third.status_code == 200
         third_final = _wait(client, third.json()["task"]["task_id"])
-        assert third_final["status"] == "succeeded"
+        assert third_final["status"] == "succeeded", third_final.get("error")
         assert not pending.exists()
         assert not (run.path / "discovery" / "stopped.json").exists()
     finally:
@@ -1874,7 +1876,7 @@ def test_success_is_not_published_before_pending_cleanup(monkeypatch):
         assert (run.path / "discovery" / "recovery-pending.json").is_file()
         release.set()
         final = _wait(client, new_id)
-        assert final["status"] == "succeeded"
+        assert final["status"] == "succeeded", final.get("error")
         assert not (run.path / "discovery" / "recovery-pending.json").exists()
         assert not (run.path / "discovery" / "stopped.json").exists()
     finally:

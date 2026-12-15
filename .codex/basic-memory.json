@@ -1,0 +1,16 @@
+{
+  "basicMemory": {
+    "primaryProject": "bili-radar",
+    "secondaryProjects": [],
+    "teamProjects": {},
+    "projectMode": "local",
+    "focus": "code/dev",
+    "sessionProfile": "coding",
+    "rememberFolder": "codex/remember",
+    "recallTimeframe": "7d",
+    "checkpointOnCompact": true,
+    "captureEvents": true,
+    "placementConventions": "Put decisions in codex/decisions/ and checkpoints in codex/checkpoints/.",
+    "repository": "Liranius/bili-radar"
+  }
+}

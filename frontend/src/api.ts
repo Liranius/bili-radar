@@ -1,14 +1,20 @@
+import type { A8L } from './contracts'
 export type RunSummary = {
   run_id: string
   mode: 'ranking' | 'keyword'
   workflow: string
-  query: Record<string, unknown>
-  coverage: Record<string, unknown>
+  query: Record<string, unknown> & { keyword?: string; rid?: number }
+  coverage: Record<string, number | boolean | string>
   counts: Record<string, number>
   metrics: {
-    a1: number; a2: number; a3: number; a3_total: number; a4: number; a8: number
+    a1: number
+    a2: number
+    a3: number
+    a3_total: number
+    a4: number
+    a8: number
     videos: number
-    a8l: { applicable: boolean; status: string; message: string }
+    a8l: A8L
   }
   has_report: boolean
   report_valid: boolean
@@ -48,7 +54,14 @@ export type TaskSummary = {
   phase: string
   progress: number
   params: Record<string, unknown>
-  result: Record<string, unknown>
+  result: {
+    selected?: number
+    status?: string
+    fetch?: { count: number; material_count?: number }
+    transcribe?: { usable?: number }
+    requests?: number
+    degraded?: string[]
+  }
   error: string
   created_at: string
   started_at?: string
@@ -81,7 +94,11 @@ export async function initSession(): Promise<void> {
   if (token) {
     params.delete('token')
     const search = params.toString()
-    history.replaceState({}, '', `${location.pathname}${search ? `?${search}` : ''}${location.hash}`)
+    history.replaceState(
+      {},
+      '',
+      `${location.pathname}${search ? `?${search}` : ''}${location.hash}`,
+    )
   }
 }
 
@@ -91,7 +108,7 @@ export function fmtNumber(value: number | null | undefined): string {
 }
 
 export function a8lLabel(run: RunSummary): string {
-  const value = run.metrics?.a8l as any
+  const value = run.metrics?.a8l
   if (!value || value.status === 'not_applicable' || !value.applicable) return '不适用'
   if (value.status === 'not_integrated') return '待复核'
   if (value.numerator !== undefined && value.denominator !== undefined) {

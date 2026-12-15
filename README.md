@@ -4,7 +4,11 @@ B站热门视频爆点分析工具。Phase 0/1/2 已签收（发现 → 采集 �
 
 设计文档见 [docs/DESIGN-v0.md](docs/DESIGN-v0.md)，验收用例见 [docs/ACCEPTANCE-v0.md](docs/ACCEPTANCE-v0.md)，阶段记录见 `docs/PHASE*-ACCEPTANCE.md`。
 
+## 开发与贡献
 
+日常使用可直接启动下方的 Web GUI。修改源码时请先看 [工程规范与验收](docs/engineering-standards.md)。在根目录运行 `pnpm check` 做离线检查，修改前端后用 `pnpm static:sync` 更新随包静态资源。提交使用 Conventional Commits。
+
+[项目知识与复核记录](docs/project-knowledge.md) · [Agent 入口](AGENTS.md) · [第三方材料与许可](THIRD_PARTY_NOTICES.md)
 
 ## Web GUI（本地研究工作台）
 
@@ -30,8 +34,6 @@ bili-radar web
 ```
 
 W1 只读浏览历史运行、视频、文稿证据和报告，不会写入运行目录；A8-L 为 W2 接入。安装、页面和前端开发见 [docs/WEB-GUI-W1.md](docs/WEB-GUI-W1.md)。
-
-
 
 ## Web GUI W2（文稿 / 复核 / A8-L）
 

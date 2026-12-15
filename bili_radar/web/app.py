@@ -756,5 +756,5 @@ def create_app(*, runs_dir: Path | None = None, state_dir: Path | None = None,
         @app.get("/")
         def missing_frontend() -> dict:
             return {"error": {"code": "frontend_missing",
-                              "message": "frontend/dist 不存在，请先执行 pnpm build"}}
+                              "message": "Web 静态资源缺失，请在仓库根目录执行 pnpm static:sync"}}
     return app

@@ -1,0 +1,17 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "ignorePatterns": [
+    "bili_radar/web/static/**",
+    "frontend/dist/**",
+    "**/test-results/**",
+    "**/playwright-report/**",
+    ".validation/**"
+  ],
+  "plugins": ["eslint", "typescript", "unicorn", "oxc", "vue", "vitest"],
+  "env": {
+    "browser": true
+  },
+  "categories": {
+    "correctness": "error"
+  }
+}

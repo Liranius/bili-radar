@@ -89,6 +89,7 @@ def _patch_pipeline(monkeypatch, *, fail: bool = False, segments: int = 14) -> d
     monkeypatch.setattr(transcribe_module, "download_audio", fake_download)
     monkeypatch.setattr(transcribe_module, "to_wav", fake_to_wav)
     monkeypatch.setattr(transcribe_module, "transcribe_wav", fake_asr)
+    monkeypatch.setenv("BILI_RADAR_ASR_PYTHON", sys.executable)
     return calls
 
 

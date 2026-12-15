@@ -1,0 +1,15 @@
+{
+  "singleQuote": true,
+  "semi": false,
+  "sortImports": true,
+  "ignorePatterns": [
+    "bili_radar/web/static/**",
+    "frontend/dist/**",
+    "**/test-results/**",
+    "**/playwright-report/**",
+    ".validation/**",
+    ".agents/skills/bm-*/**",
+    "docs/knowledge/schemas/**",
+    "pnpm-lock.yaml"
+  ]
+}

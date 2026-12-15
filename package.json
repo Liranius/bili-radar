@@ -1,0 +1,71 @@
+{
+  "name": "bili-radar",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "pnpm --dir frontend run dev",
+    "preview": "pnpm --dir frontend run preview",
+    "type-check": "tsc --noEmit && pnpm --dir frontend run type-check",
+    "build": "tsc --noEmit && pnpm --dir frontend run build",
+    "static:check": "node scripts/static.mjs check",
+    "static:sync": "pnpm run build && node scripts/static.mjs sync",
+    "ci:format": "oxfmt --check frontend scripts tests .github package.json pnpm-workspace.yaml lefthook.yml tsconfig.json commitlint.config.js eslint.config.ts stylelint.config.mjs vitest.config.ts .oxlintrc.json .oxfmtrc.json",
+    "format": "oxfmt frontend scripts tests .github package.json pnpm-workspace.yaml lefthook.yml tsconfig.json commitlint.config.js eslint.config.ts stylelint.config.mjs vitest.config.ts .oxlintrc.json .oxfmtrc.json",
+    "ci:lint": "oxlint . && eslint . --max-warnings=0 && stylelint \"frontend/src/**/*.{css,vue}\"",
+    "test:unit": "vitest run",
+    "test:e2e": "pnpm run build && pnpm run static:check && pnpm --dir frontend run test:e2e",
+    "test:archive": "pnpm run build && pnpm --dir frontend run test:archive",
+    "check": "pnpm run ci:format && pnpm run ci:lint && pnpm run test:unit && pnpm run test:e2e && pnpm run test:python",
+    "hooks:install": "lefthook install",
+    "knowledge:setup": "node scripts/knowledge.mjs setup",
+    "knowledge:doctor": "node scripts/knowledge.mjs doctor",
+    "knowledge:cli": "node scripts/knowledge.mjs cli",
+    "knowledge:check": "node scripts/knowledge-review.mjs check",
+    "knowledge:find": "node scripts/knowledge-review.mjs find",
+    "test:python": "python -m pytest -q -m \"not archive\"",
+    "test:all": "pnpm run ci:format && pnpm run ci:lint && pnpm run test:unit && pnpm run test:e2e && pnpm --dir frontend run test:archive && python -m pytest -q"
+  },
+  "devDependencies": {
+    "@commitlint/cli": "21.2.2",
+    "@commitlint/config-conventional": "21.2.2",
+    "@eslint/js": "10.0.1",
+    "@playwright/test": "1.65.2",
+    "@types/node": "24.13.6",
+    "@vitejs/plugin-vue": "5.2.4",
+    "@vitest/eslint-plugin": "1.6.27",
+    "@vue/eslint-config-typescript": "14.9.0",
+    "eslint": "10.11.0",
+    "eslint-config-prettier": "10.1.8",
+    "eslint-plugin-oxlint": "1.82.0",
+    "eslint-plugin-playwright": "2.12.0",
+    "eslint-plugin-vue": "10.11.0",
+    "globals": "17.12.0",
+    "jiti": "2.7.0",
+    "js-yaml": "4.3.2",
+    "jsdom": "30.1.0",
+    "lefthook": "2.1.14",
+    "oxfmt": "0.67.0",
+    "oxlint": "1.82.0",
+    "postcss-html": "2.0.0",
+    "stylelint": "17.15.0",
+    "stylelint-config-recommended-vue": "2.0.0",
+    "stylelint-config-standard": "40.0.0",
+    "typescript": "5.9.3",
+    "vite": "6.4.6",
+    "vitest": "4.1.11",
+    "vue": "3.5.47",
+    "vue-eslint-parser": "10.4.1"
+  },
+  "devEngines": {
+    "runtime": {
+      "name": "node",
+      "version": ">=24.21.0 <25",
+      "onFail": "error"
+    }
+  },
+  "engines": {
+    "node": ">=24.21.0 <25",
+    "pnpm": "12.4.2"
+  },
+  "packageManager": "pnpm@12.4.2"
+}

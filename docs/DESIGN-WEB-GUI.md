@@ -40,15 +40,15 @@
 
 ### 2.1 现有命令
 
-| 命令 | 作用 | GUI 对应 |
-|---|---|---|
-| `discover` | 关键词或排行榜发现，创建运行 | 新建研究任务 |
-| `fetch` | 详情、评论、弹幕、封面 | 采集阶段 |
-| `transcribe` | 继承冻结榜单，本地 ASR | 转写阶段 |
-| `analyze --emit-jobs` | 生成 Agent 任务书与证据 | Agent 交接 |
-| `analyze --collect` | 收集模型输出、L1/L2 校验、归档 | 分析收集 |
-| `report` | Markdown/CSV/JSONL/验收表 | 报告与导出 |
-| `phase0` | 关键词双时间窗实验 | 首版只读历史，不重建 |
+| 命令                  | 作用                           | GUI 对应             |
+| --------------------- | ------------------------------ | -------------------- |
+| `discover`            | 关键词或排行榜发现，创建运行   | 新建研究任务         |
+| `fetch`               | 详情、评论、弹幕、封面         | 采集阶段             |
+| `transcribe`          | 继承冻结榜单，本地 ASR         | 转写阶段             |
+| `analyze --emit-jobs` | 生成 Agent 任务书与证据        | Agent 交接           |
+| `analyze --collect`   | 收集模型输出、L1/L2 校验、归档 | 分析收集             |
+| `report`              | Markdown/CSV/JSONL/验收表      | 报告与导出           |
+| `phase0`              | 关键词双时间窗实验             | 首版只读历史，不重建 |
 
 ### 2.2 现有真实产物
 
@@ -135,19 +135,19 @@
 
 ### 4.2 选型
 
-| 层 | 方案 | 理由 |
-|---|---|---|
-| 前端 | Vue 3 + TypeScript + Vite | 组件化、类型清晰、适合本地 SPA；生态成熟 |
-| 后端 | FastAPI + Pydantic | 现有 Python 业务复用，自动 OpenAPI，适合本地 API |
+| 层   | 方案                                  | 理由                                                           |
+| ---- | ------------------------------------- | -------------------------------------------------------------- |
+| 前端 | Vue 3 + TypeScript + Vite             | 组件化、类型清晰、适合本地 SPA；生态成熟                       |
+| 后端 | FastAPI + Pydantic                    | 现有 Python 业务复用，自动 OpenAPI，适合本地 API               |
 | 后台 | Web 进程内单 worker + SQLite 心跳租约 | W3 签收确认边界；避免额外子进程运维，心跳/协调锁保证跨进程安全 |
-| 进度 | SSE | 单向进度足够，比 WebSocket 简单；可重连 |
-| 索引 | SQLite | 单用户、零运维；只做索引，不替代运行目录 |
-| 部署 | 本地 `bili-radar web` | 绑定 `127.0.0.1`；构建后 FastAPI 托管静态资源 |
+| 进度 | SSE                                   | 单向进度足够，比 WebSocket 简单；可重连                        |
+| 索引 | SQLite                                | 单用户、零运维；只做索引，不替代运行目录                       |
+| 部署 | 本地 `bili-radar web`                 | 绑定 `127.0.0.1`；构建后 FastAPI 托管静态资源                  |
 
 ### 4.3 依赖策略
 
 - 新增可选依赖组 `web`：`fastapi`、`uvicorn`、`pydantic`；
-- 前端依赖独立 `web/` 目录，`pnpm` 构建；
+- 前端位于 `frontend/`，仓库根目录由 pnpm 管理工具、锁文件和构建，见 [工程规范与验收](engineering-standards.md)。
 - 不改变现有 CLI 的 Python 依赖；未安装 web extra 时 CLI 仍可用；
 - SQLite 使用标准库 `sqlite3`，不引入 ORM。
 
@@ -159,20 +159,20 @@ CLI 与 GUI 共用同一业务函数；GUI 不复制发现、采集、分析、�
 
 ### 5.2 复用/重构/新增清单
 
-| 能力 | 现实现 | 处理 |
-|---|---|---|
-| 运行创建/读写 | `run.py` | 直接复用 |
-| 发现/排行榜 | `discover.py` | 抽出 `services/discovery.py`，CLI/GUI 共用 |
-| 采集 | `fetch.py` | 抽出 `services/ingest.py` |
-| 转写 | `transcribe.py`/`asr.py` | 抽出 `services/transcription.py` |
-| 任务书/收集 | `analyze.py` | 抽出 `services/analysis.py`；保留 `emit_jobs`/`collect` |
-| 报告 | `report_analysis.py`/`report.py` | 抽出 `services/reporting.py`；A8 计算抽到 metrics |
-| A8 | 当前在 `report_analysis.py` | 新 `metrics/a8.py`，CLI/GUI 共用 |
-| A8-L | 设计已批准、代码未实现 | 新 `metrics/a8l.py` + `services/reviews.py` |
-| 限速/预算 | `limits.py`/`http.py` | 直接复用；worker 与 CLI 共享 state |
-| 事件日志 | `log.py`/`events.jsonl` | 复用；GUI 任务事件另存 |
-| 任务调度 | 无 | 新 `web/tasks.py`、`web/worker.py` |
-| API/前端 | 无 | 新增 `web/`、`frontend/` |
+| 能力          | 现实现                           | 处理                                                    |
+| ------------- | -------------------------------- | ------------------------------------------------------- |
+| 运行创建/读写 | `run.py`                         | 直接复用                                                |
+| 发现/排行榜   | `discover.py`                    | 抽出 `services/discovery.py`，CLI/GUI 共用              |
+| 采集          | `fetch.py`                       | 抽出 `services/ingest.py`                               |
+| 转写          | `transcribe.py`/`asr.py`         | 抽出 `services/transcription.py`                        |
+| 任务书/收集   | `analyze.py`                     | 抽出 `services/analysis.py`；保留 `emit_jobs`/`collect` |
+| 报告          | `report_analysis.py`/`report.py` | 抽出 `services/reporting.py`；A8 计算抽到 metrics       |
+| A8            | 当前在 `report_analysis.py`      | 新 `metrics/a8.py`，CLI/GUI 共用                        |
+| A8-L          | 设计已批准、代码未实现           | 新 `metrics/a8l.py` + `services/reviews.py`             |
+| 限速/预算     | `limits.py`/`http.py`            | 直接复用；worker 与 CLI 共享 state                      |
+| 事件日志      | `log.py`/`events.jsonl`          | 复用；GUI 任务事件另存                                  |
+| 任务调度      | 无                               | 新 `web/tasks.py`、`web/worker.py`                      |
+| API/前端      | 无                               | 新增 `web/`、`frontend/`                                |
 
 ### 5.3 兼容策略
 
@@ -206,15 +206,15 @@ CLI 与 GUI 共用同一业务函数；GUI 不复制发现、采集、分析、�
 
 ### 7.1 路由
 
-| 路由 | 页面 |
-|---|---|
-| `/` | 首页/任务中心 |
-| `/new` | 新建研究 |
-| `/runs/:runId` | 研究详情与视频列表 |
-| `/runs/:runId/videos/:bvid` | 视频研究详情 |
-| `/runs/:runId/review` | 人工复核中心 |
-| `/runs/:runId/report` | 报告与选题中心 |
-| `/settings` | 本地设置/预算（可选） |
+| 路由                        | 页面                  |
+| --------------------------- | --------------------- |
+| `/`                         | 首页/任务中心         |
+| `/new`                      | 新建研究              |
+| `/runs/:runId`              | 研究详情与视频列表    |
+| `/runs/:runId/videos/:bvid` | 视频研究详情          |
+| `/runs/:runId/review`       | 人工复核中心          |
+| `/runs/:runId/report`       | 报告与选题中心        |
+| `/settings`                 | 本地设置/预算（可选） |
 
 ### 7.2 关键流程
 
@@ -262,34 +262,39 @@ CLI 与 GUI 共用同一业务函数；GUI 不复制发现、采集、分析、�
 所有 API 前缀 `/api`，返回 JSON；错误统一：
 
 ```json
-{"error": {"code": "run_not_found|invalid_parameter|conflict|budget_blocked|...",
-           "message": "...", "details": {}}}
+{
+  "error": {
+    "code": "run_not_found|invalid_parameter|conflict|budget_blocked|...",
+    "message": "...",
+    "details": {}
+  }
+}
 ```
 
-| 方法 | 路径 | 用途 |
-|---|---|---|
-| GET | `/api/runs` | 运行列表（分页/状态/模式筛选） |
-| POST | `/api/runs` | 新建研究（只创建运行 + queued 任务） |
-| GET | `/api/runs/{run_id}` | RunSummary + 阶段/指标 |
-| GET | `/api/runs/{run_id}/videos` | 视频列表（排序/筛选/分页） |
-| GET | `/api/runs/{run_id}/videos/{bvid}` | 视频详情 + 分析 + 证据摘要 |
-| GET | `/api/runs/{run_id}/videos/{bvid}/transcript` | 分 P 文稿/有效段 |
-| GET | `/api/runs/{run_id}/videos/{bvid}/evidence` | E-ID、原文、sent_text、锚点、映射 |
-| GET | `/api/runs/{run_id}/reviews` | 待复核/已完成列表 |
-| PUT | `/api/runs/{run_id}/reviews/language/{bvid}` | 保存语言分类 |
-| PUT | `/api/runs/{run_id}/reviews/quality/{bvid}` | 保存质量复核/校订 |
-| POST | `/api/runs/{run_id}/reviews/import` | 导入 M4 归档 review（仅 W2 迁移） |
-| GET | `/api/runs/{run_id}/metrics/a8l` | A8/A8-L 自动复算 |
-| POST | `/api/tasks` | 创建 discover/fetch/transcribe/emit/collect/report 任务 |
-| GET | `/api/tasks/{task_id}` | 任务快照 |
-| POST | `/api/tasks/{task_id}/cancel` | 取消 |
-| GET | `/api/tasks/{task_id}/events` | SSE（`Last-Event-ID`） |
-| POST | `/api/runs/{run_id}/agent/emit-jobs` | 生成任务书 |
-| POST | `/api/runs/{run_id}/agent/collect` | 收集校验 |
-| POST | `/api/runs/{run_id}/report` | 生成报告 |
-| GET | `/api/runs/{run_id}/report` | 报告/导出列表 |
-| GET | `/api/state/limits` | 今日预算/拦截状态 |
-| PUT | `/api/runs/{run_id}/curation/{bvid}` | 选题采用/暂存/弃用 + 备注 |
+| 方法 | 路径                                          | 用途                                                    |
+| ---- | --------------------------------------------- | ------------------------------------------------------- |
+| GET  | `/api/runs`                                   | 运行列表（分页/状态/模式筛选）                          |
+| POST | `/api/runs`                                   | 新建研究（只创建运行 + queued 任务）                    |
+| GET  | `/api/runs/{run_id}`                          | RunSummary + 阶段/指标                                  |
+| GET  | `/api/runs/{run_id}/videos`                   | 视频列表（排序/筛选/分页）                              |
+| GET  | `/api/runs/{run_id}/videos/{bvid}`            | 视频详情 + 分析 + 证据摘要                              |
+| GET  | `/api/runs/{run_id}/videos/{bvid}/transcript` | 分 P 文稿/有效段                                        |
+| GET  | `/api/runs/{run_id}/videos/{bvid}/evidence`   | E-ID、原文、sent_text、锚点、映射                       |
+| GET  | `/api/runs/{run_id}/reviews`                  | 待复核/已完成列表                                       |
+| PUT  | `/api/runs/{run_id}/reviews/language/{bvid}`  | 保存语言分类                                            |
+| PUT  | `/api/runs/{run_id}/reviews/quality/{bvid}`   | 保存质量复核/校订                                       |
+| POST | `/api/runs/{run_id}/reviews/import`           | 导入 M4 归档 review（仅 W2 迁移）                       |
+| GET  | `/api/runs/{run_id}/metrics/a8l`              | A8/A8-L 自动复算                                        |
+| POST | `/api/tasks`                                  | 创建 discover/fetch/transcribe/emit/collect/report 任务 |
+| GET  | `/api/tasks/{task_id}`                        | 任务快照                                                |
+| POST | `/api/tasks/{task_id}/cancel`                 | 取消                                                    |
+| GET  | `/api/tasks/{task_id}/events`                 | SSE（`Last-Event-ID`）                                  |
+| POST | `/api/runs/{run_id}/agent/emit-jobs`          | 生成任务书                                              |
+| POST | `/api/runs/{run_id}/agent/collect`            | 收集校验                                                |
+| POST | `/api/runs/{run_id}/report`                   | 生成报告                                                |
+| GET  | `/api/runs/{run_id}/report`                   | 报告/导出列表                                           |
+| GET  | `/api/state/limits`                           | 今日预算/拦截状态                                       |
+| PUT  | `/api/runs/{run_id}/curation/{bvid}`          | 选题采用/暂存/弃用 + 备注                               |
 
 并发写保护：
 
@@ -365,15 +370,15 @@ queued → canceled（执行前取消）
 
 ### 8.4 异常处理
 
-| 异常 | 行为 |
-|---|---|
+| 异常                | 行为                                                  |
+| ------------------- | ----------------------------------------------------- |
 | 平台拦截/日预算耗尽 | 任务 `failed` + 原因，写 stopped 标记，后续写任务拒绝 |
-| 单条采集失败 | 任务继续，记录失败样本；UI 可重试单条 |
-| ASR 单条失败 | 继续其他视频，标 metadata_only/技术原因 |
-| 分析收集部分拒绝 | 任务成功但结果 `partial`，列出拒绝原因 |
-| worker 崩溃 | `interrupted`，不自动重试 |
-| 磁盘写入失败 | `failed`，不改变已有正式分析 |
-| 取消 | `canceled`，保留已完成产物，UI 明示 |
+| 单条采集失败        | 任务继续，记录失败样本；UI 可重试单条                 |
+| ASR 单条失败        | 继续其他视频，标 metadata_only/技术原因               |
+| 分析收集部分拒绝    | 任务成功但结果 `partial`，列出拒绝原因                |
+| worker 崩溃         | `interrupted`，不自动重试                             |
+| 磁盘写入失败        | `failed`，不改变已有正式分析                          |
+| 取消                | `canceled`，保留已完成产物，UI 明示                   |
 
 ## 9. 数据目录、数据契约与兼容性
 
@@ -421,36 +426,51 @@ curation_index(run_id, bvid, status, updated_at)
 {
   "run_id": "20261205T100532-排行榜-...",
   "mode": "ranking|keyword",
-  "query": {"source": "ranking", "rid": 0},
+  "query": { "source": "ranking", "rid": 0 },
   "created_at": "...",
   "snapshot_at": "...",
-  "coverage": {"value": "complete", "returned": 100, "candidate_count": 93, "selected_count": 10},
-  "stages": {"discover": "ok", "fetch": "ok", "transcribe": "partial", "analyze": "awaiting_agent"},
-  "counts": {"videos": 10, "analyses": 10, "pending": 0},
-  "metrics": {"a8": {"numerator": 4, "denominator": 10}, "a8l": {"status": "pass", "numerator": 4, "denominator": 5}}
+  "coverage": { "value": "complete", "returned": 100, "candidate_count": 93, "selected_count": 10 },
+  "stages": {
+    "discover": "ok",
+    "fetch": "ok",
+    "transcribe": "partial",
+    "analyze": "awaiting_agent"
+  },
+  "counts": { "videos": 10, "analyses": 10, "pending": 0 },
+  "metrics": {
+    "a8": { "numerator": 4, "denominator": 10 },
+    "a8l": { "status": "pass", "numerator": 4, "denominator": 5 }
+  }
 }
 ```
 
 **TaskEvent**
 
 ```json
-{"seq": 12, "ts": "...", "type": "progress", "payload": {"stage": "transcribe", "done": 4, "total": 10}}
+{
+  "seq": 12,
+  "ts": "...",
+  "type": "progress",
+  "payload": { "stage": "transcribe", "done": 4, "total": 10 }
+}
 ```
 
 **ReviewRecord（语言）**
 
 ```json
 {
-  "run_id": "...", "bvid": "...", "kind": "language",
+  "run_id": "...",
+  "bvid": "...",
+  "kind": "language",
   "classification": "L|N|M|U",
   "page": 1,
-  "windows": [{"label": "开头", "start_s": 0, "end_s": 30}],
+  "windows": [{ "label": "开头", "start_s": 0, "end_s": 30 }],
   "language_span": [3, 291],
   "basis": "文本/听辨依据",
   "reviewer": "local-user",
   "reviewed_at": "...",
   "revision": 1,
-  "fingerprints": {"audio_sha256": "...", "transcript_sha256": "..."}
+  "fingerprints": { "audio_sha256": "...", "transcript_sha256": "..." }
 }
 ```
 
@@ -460,10 +480,13 @@ curation_index(run_id, bvid, status, updated_at)
 {
   "kind": "transcript_quality",
   "status": "pass|fail|pending",
-  "clips": [{"start_s":0,"end_s":5.7,"result":"material|match|missing"}],
-  "corrections": [{"start_s":0,"end_s":3.72,"asr":"...","corrected":"...","basis":"..."}],
-  "fingerprints": {"transcript_sha256": "..."},
-  "revision": 1, "reviewed_at": "..."
+  "clips": [{ "start_s": 0, "end_s": 5.7, "result": "material|match|missing" }],
+  "corrections": [
+    { "start_s": 0, "end_s": 3.72, "asr": "...", "corrected": "...", "basis": "..." }
+  ],
+  "fingerprints": { "transcript_sha256": "..." },
+  "revision": 1,
+  "reviewed_at": "..."
 }
 ```
 
@@ -471,11 +494,32 @@ curation_index(run_id, bvid, status, updated_at)
 
 ```json
 {
-  "video": {"bvid": "...", "rank": 3, "title": "...", "play": 3337332, "duration_s": 352},
-  "transcript": {"state": "ok", "pages": [1], "segments": [{"page":1,"start":0.5,"end":4.66,"text":"..."}]},
-  "analysis": {"evidence_level": "transcript", "hook": {}, "highlights": [], "structure": [], "scores": {}, "review_flags": []},
-  "evidence": [{"id": "E1", "source": "transcript", "sent_text": "...", "original_text": "...", "page": 1, "start_s": 0.5, "end_s": 4.66}],
-  "review": {"language": "L", "quality": "pass", "stale": false},
+  "video": { "bvid": "...", "rank": 3, "title": "...", "play": 3337332, "duration_s": 352 },
+  "transcript": {
+    "state": "ok",
+    "pages": [1],
+    "segments": [{ "page": 1, "start": 0.5, "end": 4.66, "text": "..." }]
+  },
+  "analysis": {
+    "evidence_level": "transcript",
+    "hook": {},
+    "highlights": [],
+    "structure": [],
+    "scores": {},
+    "review_flags": []
+  },
+  "evidence": [
+    {
+      "id": "E1",
+      "source": "transcript",
+      "sent_text": "...",
+      "original_text": "...",
+      "page": 1,
+      "start_s": 0.5,
+      "end_s": 4.66
+    }
+  ],
+  "review": { "language": "L", "quality": "pass", "stale": false },
   "degraded": []
 }
 ```
@@ -486,14 +530,17 @@ curation_index(run_id, bvid, status, updated_at)
 {
   "applicable": true,
   "status": "pass|fail|in_progress|sample_insufficient|no_language_samples|stale|not_applicable",
-  "numerator": 4, "denominator": 5, "ratio": 0.8,
-  "target": 0.7, "minimum_n": 5,
-  "counts": {"L":4,"M":1,"N":5,"U":0},
-  "included": [{"rank":3,"bvid":"...","classification":"L","a8":true,"quality":"pass"}],
-  "excluded": [{"rank":4,"bvid":"...","reason":"a8_not_met"}],
-  "denominator_detail": [{"rank":3,"bvid":"...","in_numerator":true}],
-  "numerator_detail": [{"rank":3,"bvid":"...","in_numerator":true}],
-  "excluded_detail": [{"rank":4,"bvid":"...","reason":"a8_not_met"}],
+  "numerator": 4,
+  "denominator": 5,
+  "ratio": 0.8,
+  "target": 0.7,
+  "minimum_n": 5,
+  "counts": { "L": 4, "M": 1, "N": 5, "U": 0 },
+  "included": [{ "rank": 3, "bvid": "...", "classification": "L", "a8": true, "quality": "pass" }],
+  "excluded": [{ "rank": 4, "bvid": "...", "reason": "a8_not_met" }],
+  "denominator_detail": [{ "rank": 3, "bvid": "...", "in_numerator": true }],
+  "numerator_detail": [{ "rank": 3, "bvid": "...", "in_numerator": true }],
+  "excluded_detail": [{ "rank": 4, "bvid": "...", "reason": "a8_not_met" }],
   "reasons": []
 }
 ```
@@ -640,7 +687,7 @@ W2 验收必须用 M4 冻结运行 + 归档 review 导入，复现：
 - 后端：unit + API contract + SQLite rebuild + review invalidation；
 - 前端：Vitest 组件/状态；Playwright 关键流程；
 - E2E：W1/W2 用现有运行副本；W3 用 mock/离线客户端，不强制真实网络；W4 用模拟 Agent 输出；
-- 现有 236 测试保持通过；新增测试计入 CI。
+- 保留既有回归。CI 运行可复现的离线用例，依赖本地私有归档的用例在本机单独复验。
 - 安全回归：路径穿越、Host/Origin、token、XSS、并发写、取消/崩溃恢复。
 
 ### 签收边界
@@ -649,47 +696,47 @@ W2 验收必须用 M4 冻结运行 + 归档 review 导入，复现：
 
 ## 14. 风险与工作量
 
-| 风险 | 影响 | 缓解 |
-|---|---|---|
-| 现有 CLI 逻辑与 service 抽取耦合 | 回归风险 | 先只读 W1，逐函数抽取，保持 CLI 快照测试 |
-| A8-L 复核状态复杂 | 指标不一致 | 单一 metrics 模块 + overlay revision + M4 夹具 |
-| 浏览器音频格式 | 部分文件不能播 | 优先 m4a 直接播放；失败显示下载/本地打开；W2 不转码 |
-| Windows 子进程/取消 | 任务悬挂 | 心跳、进程组、启动恢复、明确 interrupted |
-| SQLite 索引漂移 | 页面显示旧数据 | 索引可重建；写操作以文件为准，重建按钮 |
-| SSE 断线 | 进度丢失 | 持久事件 + Last-Event-ID + 快照轮询 |
-| 复核指纹失效 | 历史结论误用 | audio/transcript sha 校验 + stale |
-| 前端原型与真实数据偏差 | 返工 | W1 用真实运行夹具先验证 |
+| 风险                             | 影响           | 缓解                                                |
+| -------------------------------- | -------------- | --------------------------------------------------- |
+| 现有 CLI 逻辑与 service 抽取耦合 | 回归风险       | 先只读 W1，逐函数抽取，保持 CLI 快照测试            |
+| A8-L 复核状态复杂                | 指标不一致     | 单一 metrics 模块 + overlay revision + M4 夹具      |
+| 浏览器音频格式                   | 部分文件不能播 | 优先 m4a 直接播放；失败显示下载/本地打开；W2 不转码 |
+| Windows 子进程/取消              | 任务悬挂       | 心跳、进程组、启动恢复、明确 interrupted            |
+| SQLite 索引漂移                  | 页面显示旧数据 | 索引可重建；写操作以文件为准，重建按钮              |
+| SSE 断线                         | 进度丢失       | 持久事件 + Last-Event-ID + 快照轮询                 |
+| 复核指纹失效                     | 历史结论误用   | audio/transcript sha 校验 + stale                   |
+| 前端原型与真实数据偏差           | 返工           | W1 用真实运行夹具先验证                             |
 
 估算（人日，单开发）：
 
-| 阶段 | 估算 |
-|---|---:|
-| W0 设计/原型 | 3–4 |
-| W1 只读工作台 | 5–6 |
-| W2 文稿/复核/A8-L | 7–9 |
-| W3 任务/后台/恢复 | 6–8 |
-| W4 Agent/报告/选题 | 5–6 |
-| 合计 | 26–33 |
+| 阶段               |  估算 |
+| ------------------ | ----: |
+| W0 设计/原型       |   3–4 |
+| W1 只读工作台      |   5–6 |
+| W2 文稿/复核/A8-L  |   7–9 |
+| W3 任务/后台/恢复  |   6–8 |
+| W4 Agent/报告/选题 |   5–6 |
+| 合计               | 26–33 |
 
 ## 15. 待确认决策
 
 以下为真正影响范围/体验/隐私/长期架构的决策，推荐默认值：
 
-1. **本地鉴权**：推荐 loopback + 随机本地 token + Origin/Host 校验，不做账号体系。  
+1. **本地鉴权**：推荐 loopback + 随机本地 token + Origin/Host 校验，不做账号体系。
    - 取舍：更安全；多一个启动 token 传递步骤。
-2. **复核数据位置**：推荐 `data/gui/<run_id>/reviews/` overlay，运行目录只读；不写入冻结 run。  
+2. **复核数据位置**：推荐 `data/gui/<run_id>/reviews/` overlay，运行目录只读；不写入冻结 run。
    - 取舍：绝对保护既有产物；备份需同时备份 overlay。
-3. **SQLite 定位**：推荐只做可重建索引/任务队列，不作为业务真源。  
+3. **SQLite 定位**：推荐只做可重建索引/任务队列，不作为业务真源。
    - 取舍：删除索引不丢数据；查询需重建。
-4. **前端方案**：推荐 Vue 3 + TS + Vite；不采用服务端模板。  
+4. **前端方案**：推荐 Vue 3 + TS + Vite；不采用服务端模板。
    - 取舍：构建链更重；交互/测试更好。
-5. **A8-L 适用范围**：仅全站排行榜；关键词运行显示 `not_applicable`。  
+5. **A8-L 适用范围**：仅全站排行榜；关键词运行显示 `not_applicable`。
    - 取舍：避免把新指标误用到未批准场景。
-6. **首版任务并发**：全局一个重型任务；单 run 一个写任务。  
+6. **首版任务并发**：全局一个重型任务；单 run 一个写任务。
    - 取舍：实现简单、可预测；批量任务后续再加。
-7. **M4 复核导入**：W2 提供一次性导入器，把归档 JSON 转 overlay；不修改原 JSON。  
+7. **M4 复核导入**：W2 提供一次性导入器，把归档 JSON 转 overlay；不修改原 JSON。
    - 取舍：可复现签收；导入器需维护映射。
-8. **原型形式**：本轮采用可评审线框图（`docs/prototypes/WEB-GUI-WIREFRAMES.md`），W1 再做真实页面。  
+8. **原型形式**：本轮采用可评审线框图（`docs/prototypes/WEB-GUI-WIREFRAMES.md`），W1 再做真实页面。
    - 取舍：设计评审快；交互细节在 W1 视觉验收。
 
 ## 16. W1 实施与验收（本轮）
@@ -753,20 +800,20 @@ GUI 的 run summary、video list、video detail 全部复用 `report_analysis._l
 
 ### 16.3 W1 验收映射
 
-| 编号 | 实现/证据 |
-|---|---|
-| W1-A1 | `pip install -e '\.[web]'` 后 `bili-radar web`；未安装 web extra 时 CLI 原命令不受影响 |
-| W1-A2 | M4 API 返回 100/93/10，rank 1–10 保持 |
-| W1-A3 | AI编程：partial、候选 18、入选 10、平台截断 |
-| W1-A4 | M4 A1–A4 10/10、A8 4/10；AI编程 A2 9/10、A8 10/10 |
-| W1-A5 | 源运行文件哈希/修改时间前后一致；缺映射不写回 |
-| W1-A6 | 新/旧/混合格式统一校验；缺 accepted_bvids 时从报告卡片与验收 CSV 回查；三份真实 AI工具旧归档复验通过 |
-| W1-A7 | 旧运行/空运行/缺产物降级（`test_empty_run_degrades` 等） |
-| W1-A8 | 两个运行交替/并发读取，返回各自 run_id；读锁串行化脱敏上下文 |
-| W1-A9 | 删除 `state/gui.sqlite` 后重建索引读数正确 |
-| W1-A10 | 运行目录/关键目录 junction、非法 BV/动态路径、401/403/404、CSP/Origin 校验 |
-| W1-A11 | Playwright：首页→运行→视频→文稿→报告→刷新；视频/运行/报告切换、前进后退、快速切换 |
-| W1-A12 | 全套 261 passed、1 skipped；compileall/TS/Vite/Playwright 通过 |
+| 编号   | 实现/证据                                                                                            |
+| ------ | ---------------------------------------------------------------------------------------------------- |
+| W1-A1  | `pip install -e '\.[web]'` 后 `bili-radar web`；未安装 web extra 时 CLI 原命令不受影响               |
+| W1-A2  | M4 API 返回 100/93/10，rank 1–10 保持                                                                |
+| W1-A3  | AI编程：partial、候选 18、入选 10、平台截断                                                          |
+| W1-A4  | M4 A1–A4 10/10、A8 4/10；AI编程 A2 9/10、A8 10/10                                                    |
+| W1-A5  | 源运行文件哈希/修改时间前后一致；缺映射不写回                                                        |
+| W1-A6  | 新/旧/混合格式统一校验；缺 accepted_bvids 时从报告卡片与验收 CSV 回查；三份真实 AI工具旧归档复验通过 |
+| W1-A7  | 旧运行/空运行/缺产物降级（`test_empty_run_degrades` 等）                                             |
+| W1-A8  | 两个运行交替/并发读取，返回各自 run_id；读锁串行化脱敏上下文                                         |
+| W1-A9  | 删除 `state/gui.sqlite` 后重建索引读数正确                                                           |
+| W1-A10 | 运行目录/关键目录 junction、非法 BV/动态路径、401/403/404、CSP/Origin 校验                           |
+| W1-A11 | Playwright：首页→运行→视频→文稿→报告→刷新；视频/运行/报告切换、前进后退、快速切换                    |
+| W1-A12 | 全套 261 passed、1 skipped；compileall/TS/Vite/Playwright 通过                                       |
 
 ### 16.4 W1 已知边界
 

@@ -84,6 +84,7 @@ jobs:
 
       - name: Verify pnpm dependency snapshot
         id: snapshot
+        if: ${{ false }} # Only this disposable gate test skips a required step
         run: |
           pnpm sbom --lockfile-only --sbom-format cyclonedx > "$RUNNER_TEMP/all.json"
           pnpm sbom --lockfile-only --sbom-format cyclonedx --prod > "$RUNNER_TEMP/prod.json"

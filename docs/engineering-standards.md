@@ -48,7 +48,7 @@ Playwright 每个用例启动独立的临时 FastAPI 服务，绑定系统分配
 | 提交门禁   | 必选     | 使用 Git                                   | 采用                       | 串行修复暂存内容并重新暂存，提交消息符合 Conventional Commits     | 生成资源单独比对，保留未暂存差异                                  |
 | 前端       | 条件必选 | Vue、TS 和 CSS                             | 采用                       | 应用、模板、工具和测试进入相应类型与样式检查                      | 见 frontend/tsconfig*.json 和仓库根配置                           |
 | 测试       | 必选     | FastAPI 提供随包页面，部分回归需要私有档案 | 采用                       | 离线检查可独立运行，保留全部本地回归                              | 归档分组变化时重新核对输入                                        |
-| 协作与 CI  | 必选     | GitHub，目标分支 main                      | 采用                       | 对 PR 全部新增提交执行 commitlint，所有必需步骤成功才通过 Quality | [工作流](../.github/workflows/ci.yml) 已配置，平台策略待落实      |
+| 协作与 CI  | 必选     | GitHub，目标分支 main                      | 采用                       | 对 PR 全部新增提交执行 commitlint，所有必需步骤成功才通过 Quality | [工作流](../.github/workflows/ci.yml) 与 main 分支保护已启用      |
 | 本地知识   | 必选     | 项目级知识与工作树隔离                     | 采用                       | 可检索、溯源和复核。普通构建和 CI 不依赖本机知识运行时            | 见 [复核记录](project-knowledge.md) 和 [Agent 入口](../AGENTS.md) |
 | 其他能力   | 按需     | 单应用，本地使用                           | 暂不采用 Nx、SSR 和 Sentry | 增加应用、服务端渲染或线上观测需求时重评                          | 暂无包发布流程，未设置必选项豁免                                  |
 
@@ -56,11 +56,17 @@ Playwright 每个用例启动独立的临时 FastAPI 服务，绑定系统分配
 
 ### 合并与平台
 
-目标分支为 main。协作时通过 PR 审查并合并，优先使用符合提交规范的 squash 标题。要求基于最新提交的 Quality 结果，不以旧的成功结果替代失败、取消或跳过的任务。常规变更不绕过检查，紧急处理需要维护者记录原因及补验结果。
+向 main 合并必须通过 PR。合并前同步最新 main，解决所有审查讨论，确认当前提交的 GitHub Actions 检查 `Quality` 成功。优先使用符合提交规范的 squash 标题。保护规则同样适用于管理员，禁止强推和删除 main。当前仅一名可写维护者，必需批准数为 0。增加维护者时复核独立审查要求。
 
-2026-12-15 核查显示 main 尚无保护和必需检查。按维护者决定，先将工作流发布并完成一次 PR 验证，再配置必需的 Quality、更新分支和审查规则。还需在远端验证非法非末尾提交、失败、跳过、取消和过期结果的拦截与恢复。
+2026-12-15 复核使用 engineering-standards 1.1.2。[`24b0745` 的 main 工作流](https://github.com/Liranius/bili-radar/actions/runs/49536223629) 通过，Linux 上 31 项单测、326 项离线 Python 回归和 6 项 Chromium 回归通过。随后 [PR #1 首轮检查](https://github.com/Liranius/bili-radar/actions/runs/49544265338) 验证了提交消息、依赖快照和 `Quality`，发布任务按预期跳过。配置保护后通过 GitHub API 回读规则，并用 `gh pr checks 1 --required` 确认必需检查为 `Quality`。push 的 `CI result` 只反馈主分支状态。非法非末尾提交、失败、取消和跳过必需步骤的远端拦截与恢复仍需专项验证。
 
-仓库已开启秘密扫描与推送保护。本次经确认启用 Dependabot 漏洞告警，GitHub REST 回读返回 204，GraphQL 的 hasVulnerabilityAlertsEnabled 为 true。远端依赖图当时返回 0 个清单，推送后需再核对清单是否已索引。
+仓库已开启 Dependabot 漏洞告警、秘密扫描和推送保护。2026-12-15 核对依赖图时只看到 pyproject.toml 和 Actions 工作流。为 `24b0745` 补交 pnpm 快照后，依赖图与导出的 SBOM 均显示 467 个 npm 包，与当次工作区锁文件逐项核对一致。该数量随版本变化。
+
+### pnpm 依赖图维护
+
+CI 在根目录用 `pnpm sbom --lockfile-only --sbom-format cyclonedx` 生成工作区清单，再加 `--prod` 生成生产清单。[转换脚本](../scripts/pnpm-snapshot.mjs) 核对依赖引用和生产范围，生成 [GitHub 依赖快照](https://docs.github.com/en/rest/dependency-graph/dependency-submission)。PR 仅验证清单，不发布。
+
+main 的 push 检查通过后，独立任务 `Publish pnpm dependency graph` 读取本次运行保留一天的快照。只有该任务具备写权限，不检出项目，也不运行仓库脚本。提交前核对分支、运行编号和 main 最新提交，跳过已过期的运行。更新 pnpm、锁文件或工作流后检查该任务和[依赖图](https://github.com/Liranius/bili-radar/network/dependencies)，核对包版本及数量。发布失败时修复原因并重跑最新 main 的 push 工作流。
 
 ## 本地验收记录
 
@@ -76,6 +82,8 @@ Playwright 每个用例启动独立的临时 FastAPI 服务，绑定系统分配
 | 本地知识   | Basic Memory 0.24.1 和项目 .codex 配置                     | knowledge:doctor、MCP 检索与读回、knowledge:check                       | 27 个工具，启动上下文和读回通过                                                | 维护者在新 Codex 会话验证自动加载                |
 
 ### 失败验证
+
+2026-12-15 在 `5a59657` 复核依赖图变更。Windows 的 `pnpm check` 复跑通过，33 项单测、6 项离线 Chromium 和 325 项 Python 测试通过，1 项目录链接测试跳过，112 项归档用例未选中。首次完整执行有两项 W3 恢复测试失败，单独复跑模块 42 项通过，再对两项各复跑 10 次均通过，原因未确定。对更新后的必需步骤检查做了 22 组本地验证，涵盖成功以及快照等步骤失败、取消、跳过和缺失。
 
 在一次性副本中，锁文件失配返回 1。Node 24.20.0 的安装、脚本和 pnpm exec 都返回 1。TS 和 Vue 中的未处理 Promise、模板缺键、非法 CSS 和独占浏览器测试分别触发 no-floating-promises、require-v-for-key、declaration-property-value-no-unknown 和 no-focused-test。模板未知属性和浏览器脚本类型错误令构建返回 2。单测和浏览器失败断言均返回 1。恢复后正常检查通过。
 

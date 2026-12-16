@@ -1,8 +1,14 @@
 """Explicit local-only inputs. Default pytest still executes every test."""
+import os
 from functools import wraps
 from pathlib import Path
 
 import pytest
+
+
+# Tests decode the CLI's piped output as UTF-8. Keep child Python processes on
+# the same encoding as CI when the Windows host uses a legacy ANSI code page.
+os.environ.setdefault("PYTHONUTF8", "1")
 
 
 # These modules use the private copies of the M4 / AI runs, including their

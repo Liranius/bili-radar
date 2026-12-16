@@ -4,7 +4,7 @@
 
 ## 首次开发
 
-在仓库根目录用 fnm 读取 .node-version，准备 Node 24.21.0 和 pnpm 12.4.2。在独立 Python 虚拟环境中安装开发依赖。CI 使用 Python 3.12。日常运行已打包的 Web GUI 无需安装前端工具。
+在仓库根目录用 fnm 读取 .node-version，准备 Node 24.21.0 和 pnpm 12.4.2。在独立 Python 虚拟环境中安装开发依赖。CI 使用 Python 3.12。Windows 下测试子进程需要 UTF-8 输出，`tests/conftest.py` 默认设置 `PYTHONUTF8=1`。日常运行已打包的 Web GUI 无需安装前端工具。
 
 ```sh
 fnm install
@@ -95,6 +95,12 @@ main 的 push 检查通过后，独立任务 `Publish pnpm dependency graph` 读
 | 测试       | Vitest 4.1.11、Playwright 1.65.2 和 pytest                 | test:unit、test:e2e、test:archive 和隔离副本 Python 回归                | 单测 31 项，离线 Chromium 6 项，归档 Chromium 4 项通过                         | 业务结果见下文。Python 本机 3.14.5，CI 目标 3.12  |
 | 协作与 CI  | .github/workflows/ci.yml                                   | 本地执行必需步骤校验逻辑，frontend 下使用 CI 参数运行浏览器             | 18 组模拟结果符合预期，失败、取消、缺失或跳过必需步骤均被拦截。浏览器 6 项通过 | 真实 PR 复验见上方分支门禁验收                    |
 | 本地知识   | Basic Memory 0.24.1 和项目 .codex 配置                     | knowledge:doctor、MCP 检索与读回、knowledge:check                       | 27 个工具，启动上下文和读回通过                                                | [跨会话复核已通过](project-knowledge.md#复核记录) |
+
+### DSH 复验
+
+2026-12-16，Windows，DSH 0.3.0-rc.2（desktop profile），基于 `c7018d6` 的工作区。`AGENTS.md` 与项目级 `.agents/skills` 正常加载；Basic Memory MCP 通过本机 profile 级连接绑定当前检出，项目列表和检索读回通过。会话自动加载的边界见[项目知识](project-knowledge.md)。
+
+DSH 的 `workspace-write` 沙箱会阻止 Node 管道子进程，`pnpm check` 在该模式下以 `spawn EPERM` 中止。本轮首次执行时，`tests/test_web_w3_review.py` 中两处 CLI 输出断言受 Windows 默认代码页影响；`tests/conftest.py` 为测试子进程启用 UTF-8 后，完全权限下的格式、Lint、33 项单测、生产构建、静态资源检查、6 项 Chromium 和非归档 pytest（325 通过、1 跳过、112 项归档未选中）全部通过。
 
 ### 失败验证
 

@@ -10,6 +10,8 @@
 
 Codex 从项目的 .codex/config.toml 和 .codex/hooks.json 加载 MCP、SessionStart 和 PreCompact。新会话需要信任此项目。配置变更后核对工具清单和启动上下文，再用 read_note 读取已知标识。启动器不会自动安装依赖。详见 [维护技能](../.agents/skills/project-knowledge/SKILL.md) 及 [来源和许可](../THIRD_PARTY_NOTICES.md)。仅记录可随代码审阅的结论和来源，严禁收录原始运行、音视频、用户标识和访问令牌。
 
+DSH 0.3.0-rc.2 的 desktop profile 另行接入：项目级 skills 由 `.agents/skills` 原生发现，Basic Memory MCP 通过本机 profile 级配置连接并绑定当前检出。2026-12-16 实测 MCP 项目列表返回 `bili-radar`，检索命中 `codex/remember/browser-regression`。DSH 不读取 `.codex/config.toml` 和 `.codex/hooks.json`；上面的 SessionStart/PreCompact 自动加载仅适用于 Codex，DSH 侧等效事件（`agent/created`、首次 `agent/pre-step` 与 `session/event` 中的 `compaction/*`）尚未接入。DSH 的 MCP 连接固定绑定一个检出，不随其他仓库或 worktree 切换；该配置属于本机 profile，不随仓库分发。
+
 ## 复核记录
 
 按日期记录范围、起止提交、依据、结论、遗留问题及复验条件。只有语义复核完成的范围才更新基点。

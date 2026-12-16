@@ -102,6 +102,8 @@ main 的 push 检查通过后，独立任务 `Publish pnpm dependency graph` 读
 
 DSH 的 `workspace-write` 沙箱会阻止 Node 管道子进程，`pnpm check` 在该模式下以 `spawn EPERM` 中止。本轮首次执行时，`tests/test_web_w3_review.py` 中两处 CLI 输出断言受 Windows 默认代码页影响；`tests/conftest.py` 为测试子进程启用 UTF-8 后，完全权限下的格式、Lint、33 项单测、生产构建、静态资源检查、6 项 Chromium 和非归档 pytest（325 通过、1 跳过、112 项归档未选中）全部通过。
 
+2026-12-17 追加冷启动与新会话复验：在 `bili-radar` 目录用 `dsh --profile headless` 启动新进程，通过临时 overlay 加载同一 Basic Memory MCP 配置后创建新会话。会话收到 `AGENTS.md`，`project-knowledge` 技能从项目 `.agents/skills` 加载，`mcp__basic-memory__search_notes` 命中 `codex/remember/browser-regression`。Electron 管理的 desktop profile 没有重启；desktop Host 的实际冷启动仍需在重启桌面应用后单独确认。
+
 ### 失败验证
 
 2026-12-15 在 `5a59657` 复核依赖图变更。Windows 的 `pnpm check` 复跑通过，33 项单测、6 项离线 Chromium 和 325 项 Python 测试通过，1 项目录链接测试跳过，112 项归档用例未选中。首次完整执行有两项 W3 恢复测试失败，单独复跑模块 42 项通过，再对两项各复跑 10 次均通过，原因未确定。对更新后的必需步骤检查做了 22 组本地验证，涵盖成功以及快照等步骤失败、取消、跳过和缺失。

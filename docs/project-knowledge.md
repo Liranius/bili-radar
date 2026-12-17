@@ -12,7 +12,7 @@ Codex 从项目的 .codex/config.toml 和 .codex/hooks.json 加载 MCP、Session
 
 DSH 0.3.0-rc.2 的 desktop profile 另行接入：项目级 skills 由 `.agents/skills` 原生发现，Basic Memory MCP 通过本机 profile 级配置连接并绑定当前检出。2026-12-16 实测 MCP 项目列表返回 `bili-radar`，检索命中 `codex/remember/browser-regression`。DSH 不读取 `.codex/config.toml` 和 `.codex/hooks.json`；上面的 SessionStart/PreCompact 自动加载仅适用于 Codex，DSH 侧等效事件（`agent/created`、首次 `agent/pre-step` 与 `session/event` 中的 `compaction/*`）尚未接入。DSH 的 MCP 连接固定绑定一个检出，不随其他仓库或 worktree 切换；该配置属于本机 profile，不随仓库分发。
 
-2026-12-17 用 `dsh --profile headless` 的新进程和新会话复验：`AGENTS.md`、`project-knowledge` 技能和 Basic Memory MCP 检索均可加载。Electron desktop profile 的重启验证未包含在这次 headless 复验中。
+2026-12-17 用 `dsh --profile headless` 的新进程和新会话复验：`AGENTS.md`、`project-knowledge` 技能和 Basic Memory MCP 检索均可加载。同日稍晚重启 DSH Desktop Host 后，fork 会话复验也通过；fork 沿用继承的 `AGENTS.md` 指令历史，空白新会话的首次注入以 headless 复验为准。
 
 ## 复核记录
 

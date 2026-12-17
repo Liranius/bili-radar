@@ -102,7 +102,9 @@ main 的 push 检查通过后，独立任务 `Publish pnpm dependency graph` 读
 
 DSH 的 `workspace-write` 沙箱会阻止 Node 管道子进程，`pnpm check` 在该模式下以 `spawn EPERM` 中止。本轮首次执行时，`tests/test_web_w3_review.py` 中两处 CLI 输出断言受 Windows 默认代码页影响；`tests/conftest.py` 为测试子进程启用 UTF-8 后，完全权限下的格式、Lint、33 项单测、生产构建、静态资源检查、6 项 Chromium 和非归档 pytest（325 通过、1 跳过、112 项归档未选中）全部通过。
 
-2026-12-17 追加冷启动与新会话复验：在 `bili-radar` 目录用 `dsh --profile headless` 启动新进程，通过临时 overlay 加载同一 Basic Memory MCP 配置后创建新会话。会话收到 `AGENTS.md`，`project-knowledge` 技能从项目 `.agents/skills` 加载，`mcp__basic-memory__search_notes` 命中 `codex/remember/browser-regression`。Electron 管理的 desktop profile 没有重启；desktop Host 的实际冷启动仍需在重启桌面应用后单独确认。
+2026-12-17 追加冷启动与新会话复验：在 `bili-radar` 目录用 `dsh --profile headless` 启动新进程，通过临时 overlay 加载同一 Basic Memory MCP 配置后创建新会话。会话收到 `AGENTS.md`，`project-knowledge` 技能从项目 `.agents/skills` 加载，`mcp__basic-memory__search_notes` 命中 `codex/remember/browser-regression`。
+
+同日稍晚重启 DSH Desktop Host 后，在新 fork 会话中复验：`project-knowledge` 从项目 `.agents/skills` 加载，Basic Memory MCP 的项目列表返回 `bili-radar`，检索同样命中该笔记。fork 会话继承历史中的 `AGENTS.md` 指令；全新空白会话的首次注入以 headless 新会话复验为准。
 
 ### 失败验证
 

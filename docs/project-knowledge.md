@@ -14,7 +14,7 @@ DSH 0.3.0-rc.2 的 desktop profile 另行接入：项目级 skills 由 `.agents/
 
 2026-12-17 用 `dsh --profile headless` 的新进程和新会话复验：`AGENTS.md`、`project-knowledge` 技能和 Basic Memory MCP 检索均可加载。同日稍晚重启 DSH Desktop Host 后，fork 会话复验也通过；fork 沿用继承的 `AGENTS.md` 指令历史，空白新会话的首次注入以 headless 复验为准。
 
-2026-12-19 用新的 headless 会话复验了 `@local/basic-memory-hooks` 的启动上下文注入；另用降低压缩阈值的测试会话复验了真实自动压缩后的 checkpoint 提示注入，模型通过 `bm-checkpoint` 在 Basic Memory 写入了 checkpoint（测试产物随后删除）。真实 Desktop 新建会话的触发仍待确认。
+2026-12-19 用新的 headless 会话复验了 `@local/basic-memory-hooks` 的启动上下文注入；另用降低压缩阈值的测试会话复验了真实自动压缩后的 checkpoint 提示注入，模型通过 `bm-checkpoint` 在 Basic Memory 写入了 checkpoint（测试产物随后删除）。同日通过 Desktop Host 新建普通空白会话并发送首条消息，首个 `request/header` 前出现 `basic-memory` 上下文；Desktop 新会话触发已复验。
 
 ## 复核记录
 

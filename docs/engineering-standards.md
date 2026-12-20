@@ -106,7 +106,7 @@ DSH 的 `workspace-write` 沙箱会阻止 Node 管道子进程，`pnpm check` �
 
 同日稍晚重启 DSH Desktop Host 后，在新 fork 会话中复验：`project-knowledge` 从项目 `.agents/skills` 加载，Basic Memory MCP 的项目列表返回 `bili-radar`，检索同样命中该笔记。fork 会话继承历史中的 `AGENTS.md` 指令；全新空白会话的首次注入以 headless 新会话复验为准。
 
-2026-12-19 新增本机 Host 插件 `@local/basic-memory-hooks`（desktop profile 已启用，源在 `.dsh/basic-memory-hooks`，不随仓库分发）。插件按会话工作目录发现 `.codex/basic-memory.json` 与 `scripts/knowledge.mjs`，在会话开始/恢复时运行 `hook session-start` 并在首个 `agent/pre-step` 注入上下文；在 `compaction/start` 尽力运行 `hook pre-compact`，成功压缩后以 `source: compact` 注入 checkpoint 提示，并把 `codex:bm-checkpoint` 适配为 `bm-checkpoint`。headless 新会话已验证启动注入；另用降低压缩阈值的 headless 会话验证了真实自动压缩后的 checkpoint 提示注入，模型调用 `bm-checkpoint` 并在 Basic Memory 创建了 checkpoint（测试产物已删除）。降低阈值仅用于触发验证，且造成多次重复压缩；默认压缩策略不受影响。
+2026-12-19 新增本机 Host 插件 `@local/basic-memory-hooks`（desktop profile 已启用，源在 `.dsh/basic-memory-hooks`，不随仓库分发）。插件按会话工作目录发现 `.codex/basic-memory.json` 与 `scripts/knowledge.mjs`，在会话开始/恢复时运行 `hook session-start` 并在首个 `agent/pre-step` 注入上下文；在 `compaction/start` 尽力运行 `hook pre-compact`，成功压缩后以 `source: compact` 注入 checkpoint 提示，并把 `codex:bm-checkpoint` 适配为 `bm-checkpoint`。headless 新会话已验证启动注入；另用降低压缩阈值的 headless 会话验证了真实自动压缩后的 checkpoint 提示注入，模型调用 `bm-checkpoint` 并在 Basic Memory 创建了 checkpoint（测试产物已删除）。降低阈值仅用于触发验证，且造成多次重复压缩；默认压缩策略不受影响。实现、事件映射、回滚和限制见 [DSH 上下文钩子](dsh-hooks.md)。
 
 同日通过 Desktop Host 的新建会话接口创建普通空白会话（`isSeeded=false`，`agentPreset=standard`），发送首条消息后，会话在首个 `request/header` 前记录了来源为 `basic-memory` 的上下文，模型完成回复。该验证会话保留在 bili-radar 工作区；用于创建它的临时 probe bundle 已移除。
 

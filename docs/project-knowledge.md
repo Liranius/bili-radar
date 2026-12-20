@@ -10,7 +10,7 @@
 
 Codex 从项目的 .codex/config.toml 和 .codex/hooks.json 加载 MCP、SessionStart 和 PreCompact。新会话需要信任此项目。配置变更后核对工具清单和启动上下文，再用 read_note 读取已知标识。启动器不会自动安装依赖。详见 [维护技能](../.agents/skills/project-knowledge/SKILL.md) 及 [来源和许可](../THIRD_PARTY_NOTICES.md)。仅记录可随代码审阅的结论和来源，严禁收录原始运行、音视频、用户标识和访问令牌。
 
-DSH 0.3.0-rc.2 的 desktop profile 另行接入：项目级 skills 由 `.agents/skills` 原生发现，Basic Memory MCP 通过本机 profile 级配置连接并绑定当前检出。2026-12-16 实测 MCP 项目列表返回 `bili-radar`，检索命中 `codex/remember/browser-regression`。DSH 不读取 `.codex/config.toml` 和 `.codex/hooks.json`；DSH 侧的 SessionStart 等价上下文和压缩后 checkpoint 提示由本机 Host 插件 `@local/basic-memory-hooks` 提供（源在 `.dsh/basic-memory-hooks`，不随仓库分发），其 `pre-compact` 调用是非阻塞 best-effort，checkpoint 仍由模型在压缩后写入。DSH 的 MCP 连接固定绑定一个检出，不随其他仓库或 worktree 切换；该配置属于本机 profile，不随仓库分发。
+DSH 0.3.0-rc.2 的 desktop profile 另行接入：项目级 skills 由 `.agents/skills` 原生发现，Basic Memory MCP 通过本机 profile 级配置连接并绑定当前检出。2026-12-16 实测 MCP 项目列表返回 `bili-radar`，检索命中 `codex/remember/browser-regression`。DSH 不读取 `.codex/config.toml` 和 `.codex/hooks.json`；DSH 侧的 SessionStart 等价上下文和压缩后 checkpoint 提示由本机 Host 插件 `@local/basic-memory-hooks` 提供（源在 `.dsh/basic-memory-hooks`，不随仓库分发），其 `pre-compact` 调用是非阻塞 best-effort，checkpoint 仍由模型在压缩后写入；实现与运维见 [DSH 上下文钩子](dsh-hooks.md)。DSH 的 MCP 连接固定绑定一个检出，不随其他仓库或 worktree 切换；该配置属于本机 profile，不随仓库分发。
 
 2026-12-17 用 `dsh --profile headless` 的新进程和新会话复验：`AGENTS.md`、`project-knowledge` 技能和 Basic Memory MCP 检索均可加载。同日稍晚重启 DSH Desktop Host 后，fork 会话复验也通过；fork 沿用继承的 `AGENTS.md` 指令历史，空白新会话的首次注入以 headless 复验为准。
 

@@ -16,7 +16,7 @@ DSH 不读取 Codex 的 `.codex/config.toml` 和 `.codex/hooks.json`，因此需
 - 包名：`@local/basic-memory-hooks`
 - 本机源目录：`.dsh/basic-memory-hooks`（位于本地 `.git/info/exclude` 覆盖的 `.dsh/` 中，不随仓库分发）
 - 兼容范围：`engines.dsh` 为 `^0.3.0-rc.2`
-- 安装位置：desktop profile 的本地 bundle；当前状态为 enabled / active
+- 安装位置：desktop profile 的本地 bundle；2026-12-20 检查时状态为 enabled / active
 - bundle 包含 Host `index.js`、`package.json`、`cordis.patch.yml`、显示资源和 `docs/DETAIL.md`
 
 插件只使用 Node 内置模块，不引入 npm 依赖；上下文消息按 DSH 的 user-role 消息结构构造。MCP 连接由另一个本机 bundle 负责，本插件不启动、不管理 MCP。
@@ -49,7 +49,7 @@ Basic Memory 0.24.1 的 Codex 路径在 `PreCompact` 阶段只捕获生命周期
 
 ### 消息注入
 
-`agent/pre-step` 以 `prepend` 方式注册：先让其他监听器完成 `next()`，再把待处理的上下文附加到 proceeding 的请求消息列表。注入消息的 source 为 `basic-memory`，form 为 `snapshot`，内容包在 `<system-reminder>` 中；同一批请求内会去除重复文本。如果决策被拒绝或消息列表为空，上下文保持待处理，不会单独形成一次上下文请求。
+`agent/pre-step` 以 `prepend` 方式注册：先让其他监听器完成 `next()`，再把待处理的上下文附加到即将进入的请求消息列表。注入消息的 source 为 `basic-memory`，form 为 `snapshot`，内容包在 `<system-reminder>` 中；同一批请求内会去除重复文本。如果决策被拒绝或消息列表为空，上下文保持待处理，不会单独形成一次上下文请求。
 
 会话状态按 `SessionId` 保存，记录该会话的项目根、待处理 hook promise 和取消控制器。`agent/disposed` 和插件卸载会取消未完成的 hook，避免旧会话状态继续注入。
 
@@ -78,9 +78,9 @@ Basic Memory 0.24.1 的 Codex 路径在 `PreCompact` 阶段只捕获生命周期
 - **headless 新会话启动注入**：首个 `request/header` 前出现一条 `source.kind = basic-memory` 的上下文，内容为项目 session brief。
 - **上下文路径集成测试**：覆盖启动注入、后续步骤不重复、`compaction/start`、`compaction/end`、checkpoint 提示注入以及 `codex:bm-checkpoint` 到 `bm-checkpoint` 的替换；测试使用本机 `.validation/fake-kb` 下的项目发现与 hook 替身。
 - **真实自动压缩**：在 headless 测试会话中临时降低自动压缩阈值，触发真实 `compaction/start` 和 `compaction/end`；成功后插件注入了 checkpoint 提示，模型通过 `bm-checkpoint` 在 Basic Memory 写出了 checkpoint。该低阈值配置低于压缩后的上下文占用，导致测试会话反复再次压缩，验证后已停止该测试进程；测试生成的 checkpoint 已删除。正常默认压缩策略不触发这种循环。
-- **Desktop 新会话**：通过 Desktop Host 的会话接口创建 `isSeeded=false` 的普通新会话并发送首条消息，首个 `request/header` 前记录到 `basic-memory` 上下文，模型正常回复。用于创建该会话的临时 probe bundle 已移除；验证会话保留在本机 bili-radar 工作区。
+- **Desktop 新会话**：通过 Desktop Host 的会话接口创建 `isSeeded=false` 的普通新会话并发送首条消息，首个 `request/header` 前记录到 `basic-memory` 上下文，模型正常回复。用于创建该会话的临时 probe bundle 已移除。
 
-完整 `pnpm check` 在这类文档或本地忽略插件变更后没有重复执行；本仓库代码没有随这次插件试点发生变化。本地 `.validation/` 中的验证脚本、overlay 和日志不随仓库分发。
+合并前在 Windows 完全权限下运行了完整 `pnpm check` 并通过；hooks 插件位于本机忽略目录。本地 `.validation/` 中的验证脚本、overlay 和日志不随仓库分发。
 
 ## 已知限制与后续
 
@@ -89,4 +89,4 @@ Basic Memory 0.24.1 的 Codex 路径在 `PreCompact` 阶段只捕获生命周期
 - checkpoint 仍由模型在压缩后写入；模型未执行提示时不会产生 checkpoint。
 - 提示与元数据沿用 Basic Memory 的 Codex harness 约定，因此 checkpoint 仍按 Codex 类型和标签记录。
 - MCP 连接当前由独立的 profile 级配置绑定到本检出；与本插件的按会话项目发现并不完全对称。
-- 后续工作：在 Plumbline 中提供可重现的 DSH 适配资产，并按项目固定 MCP 作用域；如有需要，再评估确定性预压缩快照或 compaction provider 级接入。
+- 后续工作：在 Plumbline 中提供可重现的 DSH 适配资产，并按项目固定 MCP 作用域；Plumbline 当前正在升级，迁移暂缓。如有需要，再评估确定性预压缩快照或 compaction provider 级接入。
